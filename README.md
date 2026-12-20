@@ -16,9 +16,12 @@ When your sidebar filter hides archived chats, the chat you open appears tempora
 Search still follows your filter. Turning watched sessions on or off keeps the chat open.
 If the sidebar layout is incompatible, use the chat menu to open an archive.
 
-You can scroll through the history, copy text and code, and expand tool records.
-The read-only view hides the composer and branching controls.
-It connects to the archived chat directly.
+You can scroll through the history, copy text and code, expand tool records,
+open web links and images, check usage, or branch a reply into a new chat.
+With **Reference in new chat** and **Message translation**, referencing and translating work too.
+File links need the side panel, so they are unavailable in an archive.
+The composer stays in place. Click it to unarchive the chat and continue.
+The view connects to the archived chat directly.
 DSH may load older messages, images and attachments automatically, and may read or save that chat’s local draft.
 
 Requires DeepSeek Harness Desktop or Web `>=0.3.0-rc.4 <0.3.1-0`.
