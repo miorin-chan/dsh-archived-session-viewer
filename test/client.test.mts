@@ -5,11 +5,17 @@ import { test } from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { build } from 'esbuild'
-import { allowed, archiveEvents, control, inLayer, OPEN_LAYER, PLUGIN_ANCHOR, readingControls, SAFE, SELF, sidebarOnly, WEB_LINK } from '../src/client/controls.ts'
+import {
+  allowed, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, BLOCKED_TRANSCRIPT_PLUGINS,
+  control, DEFAULT_TERMINAL_SHORTCUT, handleConversationEvent, handleRestrictedZoneEvent, matchesShortcut,
+  PLUGIN_ANCHOR, readingControls, READONLY_VIEWS, SAFE, SELF,
+} from '../src/client/controls.ts'
 
-// Exercise the same controller as the Client build without a DOM or a real Session.
-const code = await build({ entryPoints: ['src/client/viewer.ts'], write: false, bundle: true, format: 'esm' })
-const { createViewer, PANEL } = await import(`data:text/javascript;base64,${Buffer.from(code.outputFiles[0].contents).toString('base64')}`)
+// Exercise the same controller and stylesheet generator as the Client build without a DOM or a real Session.
+const viewerCode = await build({ entryPoints: ['src/client/viewer.ts'], write: false, bundle: true, format: 'esm' })
+const { archivedSubagents, createViewer } = await import(`data:text/javascript;base64,${Buffer.from(viewerCode.outputFiles[0].contents).toString('base64')}`)
+const stylesCode = await build({ entryPoints: ['src/client/styles.ts'], write: false, bundle: true, format: 'esm' })
+const { scopedCss } = await import(`data:text/javascript;base64,${Buffer.from(stylesCode.outputFiles[0].contents).toString('base64')}`)
 const require = createRequire(import.meta.url)
 const modules = new Map()
 globalThis.window = { __ModuleLoader__: { load({ id, factory }) { modules.set(id, factory) } } }
@@ -18,7 +24,8 @@ await import('../client.js')
 const { SlotCore } = modules.get('@deepseek-ai/dsh-client-ui-slots')(require)
 const plugin = modules.get('@miorin/dsh-archived-session-viewer')(name => {
   if (name === '@deepseek-ai/dsh-client-ui-primitives') return {
-    Tooltip: 'tooltip', Button: 'button', Tag: 'span', IconEyeOutlineRegular: 'svg', IconChevronLeftOutlineRegular: 'svg',
+    Tooltip: 'tooltip', Button: 'button', Tag: 'tag', Toast: 'toast',
+    IconEyeOutlineRegular: 'svg', IconWarningOutlineRegular: 'svg',
   }
   if (name === 'react') return { ...require(name), useSyncExternalStore: (_, getSnapshot) => getSnapshot() }
   assert.equal(name, 'react/jsx-runtime')
@@ -44,48 +51,93 @@ function blocks() {
   return { storeFor, set: (id, block) => storeFor(id).set(block), forget: id => stores.delete(id) }
 }
 
-function fixture({ blockReason = restorable => restorable ? 'restore' : 'read' } = {}) {
-  const origins = { child: 'subagent', side: 'side', b: 'rewind' }
-  const items = ['a', 'b', 'live', 'child', 'side', 'empty'].map(id => [id, {
-    id, displayTitle: id.toUpperCase(), origin: origins[id], blank: id === 'empty',
-  }])
-  const sessions = source({ byId: Object.fromEntries(items), currentId: 'live' })
+/**
+ * Simulates DSH 0.3.0-rc.4's `sessions.retain`, `retainedBy`, and `uiWorkspace`'s
+ * `openSession` + `clearArchivedCurrent` semantics.
+ */
+function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', initialMain = 'live' } = {}) {
+  const origins = { child: 'subagent', grand: 'subagent', side: 'side', b: 'rewind' }
+  const parents = { child: 'a', grand: 'child' }
+  const retained = new Map()
+  const countsFor = id => {
+    let map = retained.get(id)
+    if (!map) { map = {}; retained.set(id, map) }
+    return map
+  }
+  const makeById = () => Object.fromEntries(
+    ['a', 'b', 'live', 'other', 'child', 'grand', 'side', 'empty'].map(id => [id, {
+      id, displayTitle: id.toUpperCase(), origin: origins[id], parentId: parents[id], blank: id === 'empty',
+      retainedBy: { ...countsFor(id) },
+    }]),
+  )
+  const sessions = source({ byId: makeById() })
   const workspaces = source({ phase: 'ready', archivedSessionIds: ['a', 'b', 'child', 'side', 'empty', 'missing'] })
   const read = source(true)
   const follow = source(true)
   const unarchive = source(true)
   const panel = source({ activePanelId: null })
-  const available = new Set([PANEL, 'settings', null])
   const calls = []
   const restores = []
   const opened = []
+  let uiWorkspaceMain = null
+
+  function publishRetention(id) {
+    const cur = sessions.getSnapshot()
+    const row = cur.byId[id]
+    if (!row) return
+    sessions.set({ ...cur, byId: { ...cur.byId, [id]: { ...row, retainedBy: { ...countsFor(id) } } } })
+  }
+
+  function retain(id, options) {
+    const { source: src } = options
+    const map = countsFor(id)
+    map[src] = (map[src] ?? 0) + 1
+    const reference = {
+      sessionId: id, ready: Promise.resolve({ session: { getSnapshot: () => ({ openState: 'open' }) } }), releases: 0,
+      release() {
+        assert.equal(++reference.releases, 1)
+        map[src] = Math.max(0, (map[src] ?? 1) - 1)
+        if (map[src] === 0) delete map[src]
+        publishRetention(id)
+      },
+    }
+    calls.push({ id, options, reference })
+    publishRetention(id)
+    return reference
+  }
+
+  // Mirror dsh-client-ui-workspace's clearArchivedCurrent(): any sessions/workspaces update clears an archived mainReference.
+  function reconcileWorkspace() {
+    if (!uiWorkspaceMain) return
+    if (!workspaces.getSnapshot().archivedSessionIds.includes(uiWorkspaceMain.sessionId)) return
+    const cleared = uiWorkspaceMain
+    uiWorkspaceMain = null
+    cleared.release()
+    panel.set({ activePanelId: null })
+  }
+  sessions.subscribe(reconcileWorkspace)
+  workspaces.subscribe(reconcileWorkspace)
+
+  function uiOpenSession(id) {
+    opened.push(id)
+    const prev = uiWorkspaceMain
+    const next = retain(id, { source: 'mainView', facets: { conversation: true } })
+    uiWorkspaceMain = next
+    prev?.release()
+    panel.set({ activePanelId: null })
+    reconcileWorkspace()
+  }
+
+  if (initialMain) uiWorkspaceMain = retain(initialMain, { source: 'mainView', facets: { conversation: true } })
+  calls.length = 0
+
   const ctx = {
     layout: {
       panelInfo: panel,
-      selectPanel(activePanelId) {
-        if (!available.has(activePanelId)) throw new Error('Unregistered panel')
-        panel.set({ activePanelId })
-      },
+      selectPanel(activePanelId) { panel.set({ activePanelId }) },
+      beginNavigation() { return new AbortController().signal },
     },
-    sessions: {
-      list: sessions,
-      retain(id, options) {
-        const { promise, resolve, reject } = Promise.withResolvers()
-        const reference = {
-          sessionId: id, ready: promise, releases: 0,
-          release() {
-            assert.equal(++reference.releases, 1)
-            sessions.set(sessions.getSnapshot())
-          },
-        }
-        const finish = (openState = 'open') => resolve({ session: { getSnapshot() {
-          assert.equal(reference.releases, 0, 'a released binding cannot be read')
-          return { openState }
-        } } })
-        calls.push({ id, options, reference, finish, reject })
-        return reference
-      },
-    },
+    sessions: { list: sessions, retain },
     workspaces: { list: workspaces },
     remoteAccess: { source(kind, id, action) {
       assert.equal(kind, 'session')
@@ -102,31 +154,25 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read' }
         restores.push({ id, resolve, reject })
         return promise
       },
-      openSession(id) {
-        opened.push(id)
-        ctx.layout.selectPanel(null)
-      },
+      openSession: uiOpenSession,
     },
   }
   const viewer = createViewer(ctx, { blockReason })
-  const active = () => [sessions, workspaces, read, follow, unarchive, panel].reduce((n, s) => n + s.count(), 0)
-  const current = () => panel.getSnapshot().activePanelId
+  // Subtract the 2 fixture-internal workspace reconcile listeners.
+  const active = () => [sessions, workspaces, read, follow, unarchive, panel].reduce((n, s) => n + s.count(), 0) - 2
+  const currentPanel = () => panel.getSnapshot().activePanelId
   const block = id => ctx.conversation.blocks.storeFor(id).getSnapshot()
+  const mainIds = () => Object.values(sessions.getSnapshot().byId)
+    .filter(row => (row.retainedBy?.mainView ?? 0) > 0)
+    .map(row => row.id)
   return {
-    ctx, viewer, sessions, workspaces, read, follow, unarchive, calls, restores, opened, active, current, available, block,
+    ctx, viewer, sessions, workspaces, read, follow, unarchive, calls, restores, opened,
+    active, currentPanel, block, mainIds, retain,
   }
 }
 
-async function opened(setup = fixture()) {
-  setup.viewer.open('a')
-  setup.calls[0].finish()
-  await settle()
-  assert.equal(setup.viewer.getSnapshot().status, 'open')
-  return setup
-}
-
-test('only eligible archives can replace the central panel', () => {
-  const { viewer, calls, read, follow, workspaces, active, current, available } = fixture()
+test('only eligible archives can enter mainView, evicting the prior ordinary session cleanly', () => {
+  const { viewer, calls, read, follow, workspaces, active, mainIds, opened } = fixture()
   for (const id of ['live', 'missing', 'child', 'side', 'empty', '', null, 10]) assert.equal(viewer.open(id), false)
   for (const permission of [read, follow]) {
     permission.set(false)
@@ -137,235 +183,224 @@ test('only eligible archives can replace the central panel', () => {
   workspaces.set({ ...ready, phase: 'pending' })
   assert.equal(viewer.open('a'), false)
   workspaces.set(ready)
-  available.delete(PANEL)
-  assert.equal(viewer.open('a'), false)
-  assert.equal(current(), null)
   assert.equal(active(), 0)
   assert.equal(calls.length, 0)
   assert.equal(viewer.viewing.getSnapshot(), null)
-  available.add(PANEL)
+  assert.deepEqual(mainIds(), ['live'])
+
   assert.equal(viewer.open('a'), true)
-  assert.equal(current(), PANEL)
+  assert.deepEqual(mainIds(), ['a'], 'only the viewer’s mainView retain remains on the archive')
+  assert.deepEqual(opened, ['a'], 'uiWorkspace.openSession evicted the prior ordinary session')
+  assert.equal(calls[0].options.source, 'mainView')
+  assert.equal(viewer.getSnapshot().id, 'a')
+  assert.equal(viewer.viewing.getSnapshot(), 'a')
   assert.equal(viewer.open('live'), false)
   assert.equal(viewer.getSnapshot().id, 'a')
   viewer.dispose()
+  assert.deepEqual(mainIds(), [])
+  assert.equal(active(), 0)
 })
 
-test('the list sees only committed IDs across loading, failure, retry, rename and handoff', async () => {
-  const { viewer, calls, sessions, active } = fixture()
-  const { getSnapshot, subscribe } = viewer.viewing
-  assert.equal(getSnapshot(), null)
+test('switching archives retains the target before releasing the old one and never calls uiWorkspace', () => {
+  const { viewer, calls, sessions, opened, mainIds } = fixture({ initialMain: null })
   const changes = []
-  const stop = subscribe(() => changes.push(getSnapshot()))
-  assert.equal(active(), 0)
+  const stop = viewer.viewing.subscribe(() => changes.push(viewer.viewing.getSnapshot()))
   assert.equal(viewer.open('a'), true)
-  assert.equal(getSnapshot(), 'a')
-  calls[0].reject(new Error('offline'))
-  await settle()
-  assert.equal(getSnapshot(), 'a')
-  assert.equal(viewer.open('a'), true)
-  calls[1].finish()
-  await settle()
-  const { byId } = sessions.getSnapshot()
-  sessions.set({ ...sessions.getSnapshot(), byId: { ...byId, a: { ...byId.a, displayTitle: 'Renamed' } } })
-  assert.equal(viewer.open('side'), false)
-  assert.equal(getSnapshot(), 'a')
-  assert.deepEqual(changes, ['a'])
+  assert.deepEqual(opened, [])
+  assert.deepEqual(mainIds(), ['a'])
 
   const duringRelease = []
-  const off = sessions.subscribe(() => duringRelease.push(getSnapshot()))
+  const off = sessions.subscribe(() => duringRelease.push(viewer.viewing.getSnapshot()))
   assert.equal(viewer.open('b'), true)
   off()
-  assert.deepEqual(duringRelease, ['a'])
-  assert.equal(getSnapshot(), 'b')
+  assert.deepEqual(opened, [], 'archive-to-archive switch needs no uiWorkspace handoff')
+  assert.deepEqual(duringRelease, ['a', 'a'], 'no intermediate null published to the list')
   assert.deepEqual(changes, ['a', 'b'])
+  assert.deepEqual(mainIds(), ['b'])
+  assert.deepEqual(calls.map(c => c.reference.releases), [1, 0])
   stop()
-  assert.equal(active(), 6)
-  const next = []
-  const unsubscribe = subscribe(() => next.push(getSnapshot()))
-  assert.equal(getSnapshot(), 'b')
-  assert.deepEqual(calls.map(call => call.reference.releases), [1, 1, 0])
-  viewer.back()
-  calls[2].finish()
-  await settle()
-  assert.deepEqual(changes, ['a', 'b'])
-  assert.deepEqual(next, [null])
-  assert.equal(active(), 0)
-  assert.equal(calls[2].reference.releases, 1)
-  unsubscribe()
+  viewer.dispose()
 })
 
-test('opening the same archive reuses its binding and preserves the current conversation', async () => {
-  const { viewer, sessions, calls, active, current } = fixture()
-  const updates = []
-  const unsubscribe = viewer.subscribe(() => updates.push(viewer.getSnapshot()?.status))
+test('opening a global panel hides viewing without dropping the archive; navigating to a live chat yields', () => {
+  const { viewer, ctx, calls, mainIds, currentPanel, active, block } = fixture()
+  const viewingLog = []
+  viewer.viewing.subscribe(() => viewingLog.push(viewer.viewing.getSnapshot()))
   assert.equal(viewer.open('a'), true)
-  assert.equal(viewer.open('a'), true)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].id, 'a')
-  assert.deepEqual(calls[0].options, { source: 'dsh-archived-session-viewer', facets: { conversation: true } })
-  assert.equal(viewer.getSnapshot().status, 'loading')
-  assert.equal(active(), 6)
-  calls[0].finish()
-  await settle()
-  assert.equal(viewer.getSnapshot().reference, calls[0].reference)
-  assert.equal(viewer.open('a'), true)
-  assert.equal(calls.length, 1)
-  const { byId } = sessions.getSnapshot()
-  sessions.set({ ...sessions.getSnapshot(), byId: { ...byId, a: { ...byId.a, displayTitle: 'Renamed' } } })
-  assert.equal(viewer.getSnapshot().title, 'Renamed')
-  assert.equal(sessions.getSnapshot().currentId, 'live')
-  viewer.back()
-  assert.equal(current(), null)
-  assert.equal(active(), 0)
-  assert.equal(calls[0].reference.releases, 1)
-  assert.deepEqual(updates, ['loading', 'open', 'open', undefined])
-  unsubscribe()
-})
+  assert.deepEqual(block('a'), { reason: 'restore' })
 
-test('switching A → B → A ignores late completion and returns to the original panel', async () => {
-  const { viewer, ctx, calls, current, active } = fixture()
   ctx.layout.selectPanel('settings')
-  for (const id of ['a', 'b', 'a']) assert.equal(viewer.open(id), true)
-  assert.deepEqual(calls.map(c => c.reference.releases), [1, 1, 0])
-  calls[0].finish()
-  calls[1].reject(new Error('cancelled'))
-  await settle()
-  assert.equal(viewer.getSnapshot().status, 'loading')
-  calls[2].finish()
-  await settle()
-  assert.equal(viewer.getSnapshot().reference, calls[2].reference)
-  viewer.back()
-  assert.equal(current(), 'settings')
-  assert.equal(calls[2].reference.releases, 1)
-  assert.equal(active(), 0)
-})
+  assert.equal(viewer.getSnapshot().id, 'a', 'archive stays retained behind global panels like an ordinary chat')
+  assert.equal(viewer.viewing.getSnapshot(), null)
+  assert.deepEqual(mainIds(), ['a'])
 
-test('native navigation away releases the reference and wins over late responses and teardown', async () => {
-  const { viewer, ctx, calls, current, active } = fixture()
-  viewer.open('a')
-  ctx.layout.selectPanel('settings')
-  assert.equal(calls[0].reference.releases, 1)
+  // Re-opening the same archive closes the global panel without re-retaining.
+  const retainsBefore = calls.length
+  assert.equal(viewer.open('a'), true)
+  assert.equal(currentPanel(), null)
+  assert.equal(calls.length, retainsBefore)
+  assert.equal(viewer.viewing.getSnapshot(), 'a')
+
+  // Clicking an ordinary session claims mainView, causing the viewer to yield synchronously.
+  ctx.uiWorkspace.openSession('other')
   assert.equal(viewer.getSnapshot(), null)
   assert.equal(viewer.viewing.getSnapshot(), null)
-  assert.equal(active(), 0)
-  calls[0].finish()
-  await settle()
-  viewer.retry()
-  viewer.back()
-  viewer.dispose()
-  assert.equal(viewer.open('a'), false)
-  assert.equal(calls.length, 1)
-  assert.equal(current(), 'settings')
-})
-
-test('disabling the viewer returns to the conversation when the previous panel has gone', () => {
-  const { viewer, ctx, available, calls, active, current } = fixture()
-  ctx.layout.selectPanel('settings')
-  viewer.open('a')
-  available.delete('settings')
-  viewer.dispose()
-  assert.equal(current(), null)
-  assert.equal(active(), 0)
+  assert.equal(block('a'), undefined)
+  assert.deepEqual(mainIds(), ['other'])
   assert.equal(calls[0].reference.releases, 1)
+  assert.equal(active(), 0)
+  assert.deepEqual(viewingLog, ['a', null, 'a', null])
 })
 
-test('a permission withdrawn while opening precludes a late binding even after it is restored', async () => {
-  const { viewer, follow, calls, active } = fixture()
+test('unarchiving via RestoreButton or externally hands the session to uiWorkspace in place', async () => {
+  const { viewer, workspaces, restores, opened, block, mainIds, active } = fixture()
   viewer.open('a')
-  follow.set(false)
-  assert.equal(viewer.viewing.getSnapshot(), null)
-  follow.set(true)
-  calls[0].finish()
-  await settle()
+  opened.length = 0
+  assert.deepEqual(block('a'), { reason: 'restore' })
+  const result = viewer.restore()
+  assert.equal(viewer.getSnapshot().restoring, true)
+  assert.equal(await viewer.restore(), 'ignored')
+  assert.deepEqual(restores.map(r => r.id), ['a'])
+
+  // Host publishes the updated archive set before unarchiveSession resolves.
+  workspaces.set({ phase: 'ready', archivedSessionIds: ['b'] })
+  restores[0].resolve()
+  assert.equal(await result, 'restored')
+  assert.deepEqual(opened, ['a'])
+  assert.deepEqual(mainIds(), ['a'], 'uiWorkspace now owns mainView with zero gap')
   assert.equal(viewer.getSnapshot(), null)
-  assert.equal(calls[0].reference.releases, 1)
+  assert.equal(viewer.viewing.getSnapshot(), null)
+  assert.equal(block('a'), undefined, 'composer becomes writable immediately')
   assert.equal(active(), 0)
-  assert.equal(viewer.open('a'), true)
-  assert.equal(calls.length, 2)
-  viewer.dispose()
+
+  // External unarchive while behind a global panel clears without yanking the user out of Settings.
+  viewer.open('b')
+  opened.length = 0
+  viewer.viewing.getSnapshot()
+  workspaces.set({ phase: 'ready', archivedSessionIds: [] })
+  assert.deepEqual(opened, ['b'])
+  assert.deepEqual(mainIds(), ['b'])
 })
 
-for (const mode of ['throw', 'return']) {
-  test(`a permission revoked inside retain keeps the archive out of the list (${mode})`, async () => {
-    const { ctx, viewer, read, active, calls } = fixture()
+test('external unarchive behind a global panel clears without stealing focus from that panel', () => {
+  const { viewer, ctx, workspaces, opened, currentPanel, mainIds } = fixture({ initialMain: null })
+  viewer.open('a')
+  ctx.layout.selectPanel('settings')
+  opened.length = 0
+  workspaces.set({ phase: 'ready', archivedSessionIds: [] })
+  assert.deepEqual(opened, [])
+  assert.equal(currentPanel(), 'settings')
+  assert.equal(viewer.getSnapshot(), null)
+  assert.deepEqual(mainIds(), [])
+})
+
+test('a failed unarchive keeps the archive open and allows retry', async () => {
+  const { viewer, restores, block, opened, mainIds } = fixture()
+  viewer.open('a')
+  opened.length = 0
+  const result = viewer.restore()
+  restores[0].reject(new Error('denied'))
+  assert.equal(await result, 'failed')
+  assert.equal(viewer.getSnapshot().id, 'a')
+  assert.equal(viewer.getSnapshot().restoring, false)
+  assert.deepEqual(block('a'), { reason: 'restore' })
+  assert.deepEqual(opened, [])
+  assert.deepEqual(mainIds(), ['a'])
+  void viewer.restore()
+  assert.equal(restores.length, 2)
+  viewer.dispose()
+  assert.equal(block('a'), undefined)
+})
+
+test('a permission revoked inside retain keeps the archive out of the list', () => {
+  for (const mode of ['throw', 'return']) {
+    const { ctx, viewer, read, active, calls, mainIds } = fixture({ initialMain: null })
     const ids = []
-    const retain = ctx.sessions.retain
+    const origRetain = ctx.sessions.retain
     viewer.viewing.subscribe(() => ids.push(viewer.viewing.getSnapshot()))
     ctx.sessions.retain = (...args) => {
       read.set(false)
       if (mode === 'throw') throw new Error('denied')
-      return retain(...args)
+      return origRetain(...args)
     }
     assert.equal(viewer.open('a'), false)
-    if (mode === 'return') {
-      assert.equal(calls[0].reference.releases, 1)
-      calls[0].reject(new Error('cancelled'))
-      await settle()
-    }
+    if (mode === 'return') assert.equal(calls[0].reference.releases, 1)
     assert.equal(viewer.getSnapshot(), null)
     assert.deepEqual(ids, [])
+    assert.deepEqual(mainIds(), [])
     assert.equal(active(), 0)
     viewer.dispose()
-  })
-}
+  }
+})
 
-for (const loss of ['read', 'follow', 'restored', 'missing', 'side', 'pending']) {
-  test(`withdraws a visible archive on ${loss} and stops observing it`, async () => {
-    const { viewer, sessions, workspaces, read, follow, calls, active, current } = fixture()
+for (const loss of ['read', 'follow', 'missing', 'side', 'pending']) {
+  test(`withdraws an open archive on ${loss} and stops observing it`, () => {
+    const { viewer, sessions, workspaces, read, follow, calls, active, mainIds } = fixture({ initialMain: null })
     const ids = []
     const stop = viewer.viewing.subscribe(() => ids.push(viewer.viewing.getSnapshot()))
     viewer.open('a')
-    calls[0].finish()
-    await settle()
-    assert.equal(viewer.getSnapshot().status, 'open')
     if (loss === 'read') read.set(false)
     if (loss === 'follow') follow.set(false)
-    if (loss === 'restored') workspaces.set({ phase: 'ready', archivedSessionIds: [] })
     if (loss === 'pending') workspaces.set({ phase: 'pending', archivedSessionIds: ['a'] })
     if (loss === 'missing') sessions.set({ byId: {} })
-    if (loss === 'side') sessions.set({ byId: { a: { ...sessions.getSnapshot().byId.a, origin: 'side' } } })
+    if (loss === 'side') sessions.set({ byId: { ...sessions.getSnapshot().byId, a: { ...sessions.getSnapshot().byId.a, origin: 'side' } } })
     assert.equal(viewer.getSnapshot(), null)
     assert.equal(viewer.open('a'), false)
     assert.deepEqual(ids, ['a', null])
     stop()
     assert.equal(calls[0].reference.releases, 1)
-    assert.equal(active(), 0)
-    viewer.back()
-    assert.equal(current(), null)
-  })
-}
-
-for (const mode of ['throw', 'reject', 'error']) {
-  test(`allows retry after a native opening failure (${mode})`, async () => {
-    const { viewer, ctx, calls, active } = fixture()
-    const retain = ctx.sessions.retain
-    if (mode === 'throw') ctx.sessions.retain = () => { throw new Error('offline') }
-    assert.equal(viewer.open('a'), true)
-    if (mode === 'reject') calls[0].reject(new Error('offline'))
-    if (mode === 'error') calls[0].finish('error')
-    await settle()
-    assert.equal(viewer.getSnapshot().status, 'failed')
-    assert.equal(viewer.viewing.getSnapshot(), 'a')
-    assert.equal(viewer.getSnapshot().reference, undefined)
-    if (mode !== 'throw') assert.equal(calls[0].reference.releases, 1)
-    ctx.sessions.retain = retain
-    viewer.retry()
-    viewer.retry()
-    assert.equal(calls.length, mode === 'throw' ? 1 : 2)
-    calls.at(-1).finish()
-    await settle()
-    assert.equal(viewer.getSnapshot().status, 'open')
-    assert.equal(viewer.viewing.getSnapshot(), 'a')
-    viewer.dispose()
-    assert.equal(viewer.viewing.getSnapshot(), null)
-    assert.equal(calls.at(-1).reference.releases, 1)
+    assert.deepEqual(mainIds(), [])
     assert.equal(active(), 0)
   })
 }
 
-// Only the selectors the guards ask about; the stylesheet's own matching is checked in the running page.
-function node(attrs = {}, parent = null, { reading = false, isControl = false, sidebar = false } = {}) {
+test('composer blocks follow the open archive, its sidebar subagents, and leave other blocks alone', () => {
+  let language = 'en'
+  const { viewer, ctx, sessions, unarchive, block, retain } = fixture({
+    initialMain: null,
+    blockReason: restorable => `${language}:${restorable}`,
+  })
+  const other = { reason: 'model missing' }
+  ctx.conversation.blocks.set('b', other)
+  unarchive.set(false)
+  viewer.open('a')
+  assert.deepEqual(block('a'), { reason: 'en:false' })
+
+  unarchive.set(true)
+  assert.deepEqual(block('a'), { reason: 'en:true' })
+
+  // Opening a direct and nested subagent of archive `a` in the right sidebar guards both read-only.
+  const childRef = retain('child', { source: 'sidebarChat', facets: { conversation: true } })
+  const grandRef = retain('grand', { source: 'sidebarChat', facets: { conversation: true } })
+  // An ordinary session dragged into the right sidebar stays unguarded.
+  const liveRef = retain('live', { source: 'sidebarChat', facets: { conversation: true } })
+  assert.deepEqual(viewer.getSnapshot().guardedSubagents, ['child', 'grand'])
+  assert.deepEqual(archivedSubagents(sessions.getSnapshot().byId, 'a'), ['child', 'grand'])
+  assert.deepEqual(block('child'), { reason: 'en:false' })
+  assert.deepEqual(block('grand'), { reason: 'en:false' })
+  assert.equal(block('live'), undefined)
+
+  language = 'zh'
+  sessions.set(sessions.getSnapshot())
+  assert.deepEqual(block('a'), { reason: 'zh:true' })
+  assert.deepEqual(block('child'), { reason: 'zh:false' })
+
+  childRef.release()
+  assert.deepEqual(viewer.getSnapshot().guardedSubagents, ['grand'])
+  assert.equal(block('child'), undefined)
+
+  viewer.open('b')
+  assert.equal(block('a'), undefined)
+  assert.equal(block('grand'), undefined)
+  assert.equal(block('b'), other, 'another feature’s block stays in place')
+  grandRef.release()
+  liveRef.release()
+  viewer.dispose()
+  assert.equal(block('b'), other)
+})
+
+// Minimal DOM stub matching the selectors the guards consult.
+function node(attrs = {}, parent = null, { reading = false, isControl = false, widthHandle = false, projectRow = false } = {}) {
   const el = {
     parentElement: parent,
     matches(selector) {
@@ -373,11 +408,24 @@ function node(attrs = {}, parent = null, { reading = false, isControl = false, s
       if (selector === PLUGIN_ANCHOR) {
         return 'data-plugin' in attrs && !attrs['data-plugin'].startsWith('@deepseek-ai/') && attrs['data-plugin'] !== SELF
       }
+      if (selector === BLOCKED_TRANSCRIPT_PLUGINS) {
+        return attrs['data-plugin'] === '@deepseek-ai/dsh-client-ui-schedule' || attrs['data-plugin'] === '@deepseek-ai/dsh-timeline'
+      }
+      if (selector === BLOCKED_HEADER_PLUGINS) {
+        return ['@deepseek-ai/dsh-client-ui-schedule', '@deepseek-ai/dsh-experimental-liveshare', '@miorin/dsh-agent-preset-switch'].includes(attrs['data-plugin'])
+      }
+      if (selector === BLOCKED_SIDEBAR_TARGETS) {
+        return ['terminal', 'schedule', 'timeline'].includes(attrs['data-sidebar-right-guide-entry'])
+          || ['@deepseek-ai/dsh-client-ui-sidebar-terminal', '@deepseek-ai/dsh-client-ui-schedule', '@deepseek-ai/dsh-timeline'].includes(attrs['data-plugin'])
+      }
+      if (selector === READONLY_VIEWS) {
+        return attrs['data-plugin'] === '@deepseek-ai/dsh-client-ui-trajectory'
+          || attrs['data-plugin'] === '@deepseek-ai/dsh-experimental-client-ui-stats'
+      }
+      if (selector === '[data-width-handle]') return widthHandle
+      if (selector === '[data-session-panel-project]') return projectRow
       if (selector === readingControls) return reading
       if (selector === control) return isControl
-      if (selector === sidebarOnly) return sidebar
-      if (selector === WEB_LINK) return 'target' in attrs
-      if (selector === OPEN_LAYER) return attrs['aria-expanded'] === 'true' || attrs.role === 'dialog'
       throw new Error(`unexpected selector ${selector}`)
     },
     closest(selector) {
@@ -392,14 +440,12 @@ function node(attrs = {}, parent = null, { reading = false, isControl = false, s
   return el
 }
 
-// The viewer's own anchor sits between the guarded root and the native transcript, as in DSH 0.3.0-rc.4.
 function transcript() {
   const root = node({})
-  const views = node({ 'data-plugin': SELF }, root)
-  const chat = node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-chat' }, views)
+  const chat = node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-chat' }, root)
   const button = (parent, reading = true) => node({}, parent, { reading, isControl: true })
-  const plugin = name => node({ 'data-plugin': name }, chat)
-  return { root, chat, button, plugin }
+  const pluginNode = name => node({ 'data-plugin': name }, chat)
+  return { root, chat, button, pluginNode }
 }
 
 test('the viewer recognizes its own slot anchor by its package name', async () => {
@@ -407,190 +453,147 @@ test('the viewer recognizes its own slot anchor by its package name', async () =
   assert.equal(SELF, name)
 })
 
-test('native reading controls and vouched plugin controls act; other controls stay inert', () => {
-  const { root, chat, button, plugin } = transcript()
+test('reading controls, sidebar triggers, and ARCHIVE_SAFE plugins act; mutating plugins stay inert', () => {
+  const { root, chat, button, pluginNode } = transcript()
   assert.equal(allowed(button(chat), root), true)
   assert.equal(allowed(button(chat, false), root), false, 'a native control outside the reading list')
-  // A plugin button in the action row matches the row's location but belongs to the plugin.
-  assert.equal(allowed(button(plugin('@miorin/dsh-session-rewind')), root), false)
-  assert.equal(allowed(button(node({ 'data-archive-safe': '' }, plugin('@miorin/dsh-session-mention')), false), root), true)
-  assert.equal(allowed(button(node({ 'data-archive-safe': '' }, chat), false), root), true, 'a portaled card outside its anchor')
-  assert.equal(allowed(button(plugin('')), root), false, 'a crashed entry')
-  // A file link needs the right sidebar the archive lacks, in native text and in a vouched plugin card alike.
-  assert.equal(allowed(node({}, chat, { reading: true, isControl: true, sidebar: true }), root), false)
-  const card = node({ 'data-archive-safe': '' }, plugin('@miorin/dsh-message-translate'))
-  assert.equal(allowed(node({}, card, { isControl: true, sidebar: true }), root), false)
-  assert.equal(allowed(button(node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-tools' }, plugin('@miorin/x'))), root), false,
+  assert.equal(allowed(button(pluginNode('@miorin/dsh-session-rewind')), root), false)
+  assert.equal(allowed(button(node({ 'data-archive-safe': '' }, pluginNode('@miorin/dsh-repo-atelier')), false), root), true)
+  assert.equal(allowed(button(node({ 'data-archive-safe': '' }, chat), false), root), true)
+  assert.equal(allowed(button(pluginNode('')), root), false, 'a crashed entry')
+  // Built-in schedule and timeline controls stay blocked even if marked.
+  assert.equal(allowed(button(pluginNode('@deepseek-ai/dsh-client-ui-schedule'), true), root), false)
+  assert.equal(allowed(button(pluginNode('@deepseek-ai/dsh-timeline'), true), root), false)
+  assert.equal(allowed(button(node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-tools' }, pluginNode('@miorin/x'))), root), false,
     'native markup a plugin renders stays the plugin’s')
 })
 
-test('the transcript guards pass reading gestures and block writing ones', () => {
-  const { root, chat, button, plugin } = transcript()
+test('conversation event guard passes reading, sidebar, width handles, and read-only views while blocking writes', () => {
+  const { root, chat, button, pluginNode } = transcript()
   const live = button(chat)
-  const inert = button(plugin('@miorin/dsh-next-actions'))
+  const inert = button(pluginNode('@miorin/dsh-next-actions'))
   const text = node({}, chat)
-  function blocked(name, target, keys = {}) {
+  const handle = node({}, root, { widthHandle: true })
+  const project = node({}, chat, { projectRow: true })
+  const trajectory = node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-trajectory' }, root)
+  const trajectoryInput = node({}, trajectory, { reading: true, isControl: true })
+
+  function dispatch(type, target, keys = {}) {
     const event = {
-      target, currentTarget: root, prevented: false, stopped: false, nativeEvent: {}, ...keys,
-      preventDefault() { this.prevented = true }, stopPropagation() { this.stopped = true },
+      type, target, prevented: false, stopped: false, immediate: false, ...keys,
+      preventDefault() { this.prevented = true },
+      stopPropagation() { this.stopped = true },
+      stopImmediatePropagation() { this.immediate = true },
     }
-    archiveEvents[name](event)
+    handleConversationEvent(event, root)
     return event
   }
-  for (const name of ['onClickCapture', 'onAuxClickCapture', 'onContextMenuCapture']) {
-    assert.equal(blocked(name, live).prevented, false)
-    assert.equal(blocked(name, inert).prevented, true)
-    assert.equal(blocked(name, inert).stopped, true)
+
+  for (const type of ['click', 'auxclick', 'contextmenu']) {
+    assert.equal(dispatch(type, live).prevented, false)
+    assert.equal(dispatch(type, live).stopped, false, 'allowed clicks reach native sidebar/browser handlers')
+    assert.equal(dispatch(type, inert).prevented, true)
+    assert.equal(dispatch(type, inert).stopped, true)
   }
-  assert.equal(blocked('onContextMenuCapture', text).prevented, true, 'selection gestures stay with the archive')
-  assert.deepEqual([blocked('onPointerDownCapture', inert).prevented, blocked('onPointerDownCapture', inert).stopped], [false, true])
-  assert.equal(blocked('onPointerDownCapture', live).stopped, false)
-  for (const keys of [{ key: 'Enter' }, { key: ' ' }, { key: 'ContextMenu' }, { key: 'F10', shiftKey: true }]) {
-    assert.equal(blocked('onKeyDownCapture', live, keys).prevented, false)
-    assert.equal(blocked('onKeyDownCapture', inert, keys).prevented, true)
+  assert.equal(dispatch('contextmenu', text).prevented, true)
+  assert.equal(dispatch('contextmenu', project).prevented, false, 'project directory row allows its context menu')
+  assert.equal(dispatch('pointerdown', handle).stopped, false, 'width drag handles remain usable')
+  assert.deepEqual([dispatch('pointerdown', inert).prevented, dispatch('pointerdown', inert).stopped], [false, true])
+
+  // Global navigation shortcuts pass; editing/submitting shortcuts stay blocked.
+  for (const keys of [
+    { key: 'a', metaKey: true }, { key: 'c', metaKey: true }, { key: 'f', metaKey: true },
+    { key: 'p', metaKey: true }, { key: 't', metaKey: true }, { key: 'k', metaKey: true },
+    { key: 'Tab', ctrlKey: true }, { key: 'Escape' }, { key: 'Tab' }, { key: 'PageUp' },
+  ]) {
+    assert.equal(dispatch('keydown', text, keys).prevented, false)
   }
-  for (const key of ['a', 'c', 'f']) assert.equal(blocked('onKeyDownCapture', text, { key, metaKey: true }).prevented, false)
-  for (const key of ['Tab', 'Escape', 'PageUp']) assert.equal(blocked('onKeyDownCapture', text, { key }).prevented, false)
-  for (const keys of [{ key: 'v', metaKey: true }, { key: 'Enter', ctrlKey: true }, { key: 'x' }, { key: 'F10' }]) {
-    assert.equal(blocked('onKeyDownCapture', live, keys).prevented, true)
+  for (const keys of [
+    { key: 'v', metaKey: true }, { key: 'x', metaKey: true }, { key: 'z', metaKey: true },
+    { key: 'Enter', ctrlKey: true }, { key: 'a' },
+  ]) {
+    assert.equal(dispatch('keydown', live, keys).prevented, true)
   }
-  for (const name of ['onPasteCapture', 'onCutCapture', 'onBeforeInputCapture', 'onDropCapture', 'onDragOverCapture', 'onSubmitCapture']) {
-    assert.equal(blocked(name, live).prevented, true)
+  // Read-only views (Trajectory/Stats) allow typing and pasting in their own filter inputs.
+  for (const type of ['keydown', 'beforeinput', 'paste', 'cut']) {
+    assert.equal(dispatch(type, trajectoryInput, { key: 'a' }).prevented, false)
   }
-  assert.equal(archiveEvents.onDragStartCapture, undefined, 'dragging an image or text out stays native')
-  // A web link skips the host handler, which may target the missing right sidebar, and keeps its default.
-  const web = node({ target: '_blank' }, chat, { reading: true, isControl: true })
-  assert.deepEqual([blocked('onClickCapture', web).prevented, blocked('onClickCapture', web).stopped], [false, true])
-  assert.equal(blocked('onClickCapture', live).stopped, false, 'other controls keep their own handler')
-  assert.equal(blocked('onClickCapture', undefined).prevented, true)
+  for (const type of ['beforeinput', 'paste', 'cut', 'drop', 'dragover', 'submit', 'dblclick']) {
+    assert.equal(dispatch(type, live).prevented, true)
+  }
 })
 
-test('Escape belongs to an open dialog or expanded control before it leaves the archive', () => {
-  const { chat } = transcript()
-  assert.equal(inLayer(node({ 'aria-expanded': 'true' }, chat)), true)
-  assert.equal(inLayer(node({}, node({ role: 'dialog' }, chat))), true, 'focus inside a portaled dialog')
-  assert.equal(inLayer(node({ 'aria-expanded': 'false' }, chat)), false)
-  assert.equal(inLayer(chat), false)
-  assert.equal(inLayer(null), false)
+test('restricted zone handler blocks disabled header/sidebar entries and terminal shortcut', () => {
+  const header = node({})
+  const scheduleBtn = node({}, node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-schedule' }, header), { isControl: true })
+  const presetBtn = node({}, node({ 'data-plugin': '@miorin/dsh-agent-preset-switch' }, header), { isControl: true })
+  const workspaceBtn = node({}, node({ 'data-plugin': '@miorin/dsh-workspace-title-badge' }, header), { isControl: true })
+
+  function hit(zone, selector, type, target, extra = {}) {
+    const event = {
+      type, target, prevented: false, immediate: false, ...extra,
+      preventDefault() { this.prevented = true },
+      stopImmediatePropagation() { this.immediate = true },
+    }
+    handleRestrictedZoneEvent(event, selector, zone)
+    return event
+  }
+  assert.equal(hit(header, BLOCKED_HEADER_PLUGINS, 'click', scheduleBtn).prevented, true)
+  assert.equal(hit(header, BLOCKED_HEADER_PLUGINS, 'click', presetBtn).prevented, true)
+  assert.equal(hit(header, BLOCKED_HEADER_PLUGINS, 'click', workspaceBtn).prevented, false)
+
+  const rightbar = node({})
+  const termGuide = node({ 'data-sidebar-right-guide-entry': 'terminal' }, rightbar)
+  const filesGuide = node({ 'data-sidebar-right-guide-entry': 'files' }, rightbar)
+  assert.equal(hit(rightbar, BLOCKED_SIDEBAR_TARGETS, 'click', termGuide).prevented, true)
+  assert.equal(hit(rightbar, BLOCKED_SIDEBAR_TARGETS, 'keydown', termGuide, { key: 'Enter' }).prevented, true)
+  assert.equal(hit(rightbar, BLOCKED_SIDEBAR_TARGETS, 'keydown', termGuide, { key: 'Tab' }).prevented, false)
+  assert.equal(hit(rightbar, BLOCKED_SIDEBAR_TARGETS, 'click', filesGuide).prevented, false)
+
+  assert.equal(matchesShortcut({ code: 'Backquote', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, DEFAULT_TERMINAL_SHORTCUT), true)
+  assert.equal(matchesShortcut({ code: 'Backquote', ctrlKey: false, metaKey: true, altKey: false, shiftKey: false }, DEFAULT_TERMINAL_SHORTCUT), false)
+  assert.equal(matchesShortcut({ code: 'KeyJ', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true }, { code: 'KeyJ', modifiers: ['primary', 'shift'] }), true)
 })
 
-test('restoring keeps the archive on screen, then hands it to the main conversation', async () => {
-  const setup = await opened()
-  const { viewer, workspaces, restores, calls, block, current, active } = setup
-  assert.deepEqual(block('a'), { reason: 'restore' })
-  assert.equal(viewer.getSnapshot().restorable, true)
-  const result = viewer.restore()
-  assert.equal(viewer.getSnapshot().restoring, true)
-  assert.equal(await viewer.restore(), 'ignored')
-  assert.deepEqual(restores.map(r => r.id), ['a'])
-  workspaces.set({ phase: 'ready', archivedSessionIds: ['b'] })
-  assert.equal(viewer.getSnapshot().id, 'a', 'no unavailable flash before the handoff')
-  assert.equal(viewer.viewing.getSnapshot(), 'a')
-  restores[0].resolve()
-  assert.equal(await result, 'restored')
-  assert.deepEqual(setup.opened, ['a'])
-  assert.equal(current(), null)
-  assert.equal(viewer.getSnapshot(), null)
-  assert.equal(viewer.viewing.getSnapshot(), null)
-  assert.equal(block('a'), undefined, 'the main composer is writable again')
-  assert.equal(calls[0].reference.releases, 1)
-  assert.equal(active(), 0)
-  assert.equal(viewer.open('a'), false)
+test('scopedCss targets only the active archive and its subagents', () => {
+  const cssRestorable = scopedCss({ id: 'a"1', restorable: true, restoring: false, guardedSubagents: ['sub1'] })
+  assert.match(cssRestorable, /data-conversation-session="a\\"1"/)
+  assert.match(cssRestorable, /data-conversation-session="sub1"/)
+  assert.match(cssRestorable, /data-sidebar-right-session="a\\"1"/)
+  assert.match(cssRestorable, /border: 1px dashed currentColor/)
+  assert.doesNotMatch(cssRestorable, /data-conversation-tabs/)
+
+  const cssReadonly = scopedCss({ id: 'a', restorable: false, restoring: false, guardedSubagents: [] })
+  assert.doesNotMatch(cssReadonly, /border: 1px dashed currentColor/)
 })
 
-test('a failed unarchive keeps the archive and allows another attempt', async () => {
-  const { viewer, restores, block, ...setup } = await opened()
-  const result = viewer.restore()
-  restores[0].reject(new Error('denied'))
-  assert.equal(await result, 'failed')
-  assert.equal(viewer.getSnapshot().status, 'open')
-  assert.equal(viewer.getSnapshot().restoring, false)
-  assert.deepEqual(block('a'), { reason: 'restore' })
-  assert.deepEqual(setup.opened, [])
-  void viewer.restore()
-  assert.equal(restores.length, 2)
-  viewer.dispose()
-  assert.equal(block('a'), undefined)
-})
-
-test('leaving the archive while it unarchives keeps the new navigation', async () => {
-  const { viewer, ctx, restores, workspaces, current, ...setup } = await opened()
-  const result = viewer.restore()
-  ctx.layout.selectPanel('settings')
-  assert.equal(viewer.getSnapshot(), null)
-  workspaces.set({ phase: 'ready', archivedSessionIds: ['b'] })
-  restores[0].resolve()
-  assert.equal(await result, 'restored')
-  assert.deepEqual(setup.opened, [])
-  assert.equal(current(), 'settings')
-})
-
-test('without the unarchive permission the composer stays read only', async () => {
-  const setup = fixture()
-  setup.unarchive.set(false)
-  const { viewer, unarchive, restores, block } = await opened(setup)
-  assert.equal(viewer.getSnapshot().restorable, false)
-  assert.deepEqual(block('a'), { reason: 'read' })
-  assert.equal(await viewer.restore(), 'ignored')
-  assert.equal(restores.length, 0)
-  unarchive.set(true)
-  assert.equal(viewer.getSnapshot().restorable, true)
-  assert.deepEqual(block('a'), { reason: 'restore' })
-  unarchive.set(false)
-  assert.deepEqual(block('a'), { reason: 'read' })
-  viewer.dispose()
-})
-
-test('the composer block follows the open archive and leaves other blocks alone', async () => {
-  let language = 'en'
-  const setup = fixture({ blockReason: restorable => `${language}:${restorable}` })
-  const { viewer, ctx, calls, sessions, block } = setup
-  const other = { reason: 'model missing' }
-  ctx.conversation.blocks.set('b', other)
-  viewer.open('a')
-  assert.equal(block('a'), undefined, 'no block while loading')
-  assert.equal(await viewer.restore(), 'ignored')
-  calls[0].finish()
-  await settle()
-  assert.deepEqual(block('a'), { reason: 'en:true' })
-  language = 'zh'
-  sessions.set(sessions.getSnapshot())
-  assert.deepEqual(block('a'), { reason: 'zh:true' })
-  viewer.open('b')
-  assert.equal(block('a'), undefined)
-  calls[1].finish()
-  await settle()
-  assert.equal(block('b'), other, 'another feature’s block stays in place')
-  viewer.open('a')
-  calls[2].finish()
-  await settle()
-  const theirs = { reason: 'replaced' }
-  ctx.conversation.blocks.set('a', theirs)
-  viewer.dispose()
-  assert.equal(block('a'), theirs)
-  assert.equal(block('b'), other)
-})
-
-test('the shipped Client keeps the menu and service without sidebar discovery APIs', async () => {
+test('the shipped Client registers header badge, restore overlay, sidebar sanitizer, and cleans up', async () => {
   const root = new Context()
-  const { ctx, calls, active, current, follow } = fixture()
+  const { ctx, calls, active, follow, mainIds } = fixture()
   const slots = new Map()
   let language = 'zh'
-  let menu, labels, mountMain, removeMain
+  let menu, labels
+  const mounted = source(undefined)
+  const openTabs = source([])
+  const closed = []
+  const sidebarRight = {
+    mounted, openTabs,
+    close(tabId) {
+      closed.push(tabId)
+      openTabs.set(openTabs.getSnapshot().filter(t => t.tabId !== tabId))
+    },
+  }
   const services = {
     ...ctx,
+    sidebarRight,
     locale: {
-      register(id, dict) { labels = dict; return () => { labels = undefined } }, bind: () => key => labels[language][key],
+      register(_id, dict) { labels = dict; return () => { labels = undefined } },
+      bind: () => key => labels[language][key],
       subscribe: () => () => {},
     },
     contextMenus: { register(item) { menu = item; return () => { menu = undefined } } },
     slots: {
-      inject(slot, run) {
-        if (slot !== 'main') return run()
-        mountMain = () => { removeMain = run() }
-        mountMain()
-        return () => removeMain()
-      },
+      inject(_slot, run) { return run() },
       register(spec, render) { slots.set(spec.name, { spec, render }); return () => slots.delete(spec.name) },
     },
   }
@@ -599,108 +602,73 @@ test('the shipped Client keeps the menu and service without sidebar discovery AP
     const capability = () => root.get('miorinArchivedSessionViewer')
     assert.equal(capability(), undefined)
     for (let round = 0; round < 2; round++) {
+      closed.length = 0
       const fiber = await root.plugin(plugin)
       const api = capability()
       assert.deepEqual(Object.keys(api).sort(), ['open', 'viewLabel', 'viewing'])
-      assert.deepEqual(Object.keys(api.viewing).sort(), ['getSnapshot', 'subscribe'])
-      assert.equal(api.viewing.getSnapshot(), null)
-      const ids = []
-      api.viewing.subscribe(() => ids.push(api.viewing.getSnapshot()))
       assert.deepEqual(Object.keys(labels).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
       for (const [locale, dict] of Object.entries(labels)) {
         language = locale
         assert.deepEqual(Object.keys(dict), Object.keys(labels.en))
-        assert.ok(dict.searchTimedOut)
-        assert.ok(dict.viewHint)
         assert.equal(api.viewLabel(), dict.viewHint)
         assert.equal(menu.resolve({ sessionId: 'a' })[0].label, dict.view)
       }
       language = 'zh'
-      const chat = 'archivedSessionViewer.conversation'
       assert.equal(api.viewLabel(), '已归档 · 可只读查看')
-      assert.deepEqual([...slots.keys()], ['main', chat, 'conversation.input.overlay', 'contextMenu.icon'])
-      assert.equal(slots.get('main').spec.key, PANEL)
-      assert.deepEqual(slots.get('main').spec.children[chat], { kind: 'single', scope: 'session' })
-      assert.equal(slots.get('contextMenu.icon').spec.key, PANEL)
-      assert.equal(menu.id, PANEL)
-      const t = key => labels.zh[key]
-      for (const sessionId of ['live', 'child', 'side', 'empty', 'missing']) {
-        assert.deepEqual(menu.resolve({ sessionId }), [])
-      }
+      assert.deepEqual([...slots.keys()].sort(), [
+        'contextMenu.icon', 'conversation.input.overlay', 'conversation.session.header.actions',
+      ])
+      assert.equal(slots.get('conversation.session.header.actions').spec.order, -30)
+
       follow.set(false)
       assert.deepEqual(menu.resolve({ sessionId: 'a' }), [])
-      assert.ok(menu.observe({ sessionId: 'a' }).includes(follow))
       assert.equal(api.open('a'), false)
-      assert.deepEqual(ids, [])
       follow.set(true)
       assert.equal(api.open('a'), true)
-      assert.equal(current(), PANEL)
-      assert.equal(calls.at(-1).id, 'a')
+      assert.deepEqual(mainIds(), ['a'])
       assert.equal(api.viewing.getSnapshot(), 'a')
-      const [item] = menu.resolve({ sessionId: 'b' })
-      assert.equal(item.label, '查看归档会话')
-      item.run()
-      assert.equal(calls.at(-1).id, 'b')
-      assert.equal(calls.at(-2).reference.releases, 1)
-      assert.equal(api.viewing.getSnapshot(), 'b')
-      const main = slots.get('main').render({
-        t, SessionProvider: 'session-provider', renderSlot: (name, props) => [name, props.target],
-      })
-      const binding = () => main.type(main.props).props.children.find(child => child?.type === 'session-provider')
-      assert.equal(binding(), undefined)
-      calls.at(-1).finish()
-      await settle()
-      assert.equal(binding().props.session, calls.at(-1).reference)
-      assert.deepEqual(binding().props.children, [chat, 'b'])
-      const render = slots.get(chat).render
-      let factories = 0
-      const props = {
-        target: 'b', sessionId: 'b', t, failure: 'failed', useSession: pick => pick({ openState: 'open' }),
-        renderFactorySlot(name, options, { slots }) {
-          factories++
-          assert.equal(name, 'conversation.content')
-          assert.equal(options.hero, false)
-          assert.equal(options.variant, 'embedded')
-          return slots.views({ renderSlot: (name, props) => [name, props] })
-        },
-      }
-      assert.equal(render({ ...props, sessionId: 'live' }), 'failed')
-      assert.equal(render({ ...props, useSession: () => 'error' }), 'failed')
-      assert.deepEqual(render(props).props.children, ['conversation.session', { view: 'chat' }])
-      assert.equal(factories, 1)
-      removeMain()
-      assert.deepEqual(ids, ['a', 'b', null])
-      assert.equal(api.viewing.getSnapshot(), null)
-      assert.equal(capability(), undefined)
-      assert.equal(slots.size, 0)
-      assert.equal(menu, undefined)
-      assert.equal(current(), null)
-      assert.equal(calls.at(-1).reference.releases, 1)
-      assert.equal(active(), 0)
-      mountMain()
-      assert.equal(api.open('a'), false)
-      const next = capability()
-      assert.notEqual(next, api)
-      assert.equal(next.viewing.getSnapshot(), null)
-      assert.equal(next.open('b'), true)
-      assert.equal(next.viewing.getSnapshot(), 'b')
+
+      // Header badge renders only for the open archive, returning null for ordinary sessions.
+      const t = key => labels.zh[key]
+      const badgeEntry = slots.get('conversation.session.header.actions').render
+      const liveBadge = badgeEntry({ sessionId: 'live', t })
+      assert.equal(liveBadge.type(liveBadge.props), null)
+      const archiveBadge = badgeEntry({ sessionId: 'a', t })
+      const renderedBadge = archiveBadge.type(archiveBadge.props)
+      assert.equal(renderedBadge.props.children[0].type, 'style')
+      assert.equal(renderedBadge.props.children[1].props['data-asv-badge'], 'a')
+
+      // Sidebar sanitizer closes blocked tabs (terminal/schedule/timeline) while keeping allowed tabs.
+      openTabs.set([
+        { sessionId: 'a', tabId: 't-files', kind: 'files' },
+        { sessionId: 'a', tabId: 't-term', kind: 'terminal' },
+        { sessionId: 'a', tabId: 't-sched', kind: 'schedule' },
+        { sessionId: 'a', tabId: 't-time', kind: 'timeline' },
+        { sessionId: 'a', tabId: 't-vcs', kind: 'repo-atelier' },
+        { sessionId: 'live', tabId: 't-live-term', kind: 'terminal' },
+      ])
+      mounted.set('a')
+      assert.deepEqual(closed, ['t-term', 't-sched', 't-time'])
+      assert.deepEqual(openTabs.getSnapshot().map(tab => tab.tabId), ['t-files', 't-vcs', 't-live-term'])
+
       await fiber.dispose()
       assert.equal(capability(), undefined)
-      assert.equal(next.viewing.getSnapshot(), null)
-      assert.deepEqual(ids, ['a', 'b', null])
+      assert.equal(api.viewing.getSnapshot(), null)
       assert.equal(calls.at(-1).reference.releases, 1)
-      assert.equal(next.open('b'), false)
       assert.equal(active(), 0)
       assert.equal(menu, undefined)
       assert.equal(labels, undefined)
       assert.equal(slots.size, 0)
+      assert.equal(mounted.count(), 0)
+      assert.equal(openTabs.count(), 0)
+      mounted.set(undefined)
     }
   } finally { await root.fiber.dispose() }
 })
 
-test('the shipped Client keeps one panel while the sidebar arrives, changes provider and disappears', async () => {
+test('the shipped Client keeps one archive open while the sidebar provider arrives, changes and disappears', async () => {
   const root = new Context()
-  const { ctx, calls, active, current } = fixture()
+  const { ctx, calls, active, mainIds } = fixture({ initialMain: null })
   const slots = new SlotCore()
   const browser = 'sidebar.workspaces'
   const action = 'sidebar.workspaces.session.row.action'
@@ -708,9 +676,15 @@ test('the shipped Client keeps one panel while the sidebar arrives, changes prov
   const single = { kind: 'single', scope: 'root' }
   const keyed = { kind: 'keyed', scope: 'root' }
   const list = { kind: 'list', scope: 'root' }
-  const shell = slots.register({ name: 'root', children: { main: keyed, [browser]: single, 'contextMenu.icon': keyed } }, () => null)
-  // SlotCore supplies the host's real priority, collision and child lifetime rules.
-  // Adapt only the renderer's declaration-scoped injection method for the fixture.
+  const shell = slots.register({
+    name: 'root',
+    children: {
+      [browser]: single,
+      'contextMenu.icon': keyed,
+      'conversation.session.header.actions': { kind: 'list', scope: 'session' },
+      'conversation.input.overlay': { kind: 'list', scope: 'session' },
+    },
+  }, () => null)
   slots.inject = (name, mount) => {
     let remove
     function sync() {
@@ -746,81 +720,38 @@ test('the shipped Client keeps one panel while the sidebar arrives, changes prov
     root.provide('contextMenus', { register(item) { menus.add(item); return () => menus.delete(item) } })
     const fiber = await root.plugin(plugin)
     const api = root.get('miorinArchivedSessionViewer')
-    assert.equal(menus.size, 1)
-    assert.equal(slots.entries(browser).length, 0)
-    // Existing consumers only know open(id) and require a synchronous boolean.
-    const { open } = api
-    assert.equal(open('live'), false)
-    assert.equal(open('a'), true)
+    assert.equal(api.open('live'), false)
+    assert.equal(api.open('a'), true)
     const [call] = calls
-    call.finish()
-    await settle()
     const removeNative = mountNative()
     await settle()
     const winner = () => slots.entriesOfSlot(browser)[0]
     const archive = winner()
     assert.equal(archive.options.priority, -1)
-    assert.equal(archive.store, store)
-    const injected = archive.inject()
-    assert.equal(injected.role, 'archive')
-    assert.equal(injected.archive.getSnapshot(), api)
-    assert.equal(injected.searchTimedOut(), 'searchTimedOut')
-    assert.match(injected.styles, /\.WorkspaceBrowser_root\s*\{/)
-    assert.equal(injected.archive.open('a'), true)
-    assert.equal(slots.entries(browser).length, 2)
-    assert.equal(slots.entriesOfSlot(action).length, 0)
-    assert.equal(slots.entriesOfSlot(mirror).length, 0)
-    assert.equal(menus.size, 1)
+    assert.equal(archive.inject().archive.getSnapshot(), api)
 
     const children = Object.fromEntries(Object.entries(archive.children)
       .map(([key, spec]) => [key.replace('dsh-session-list.archive.', 'dsh-session-list.watched.'), spec]))
     const removeWatched = slots.register({ name: browser, priority: -2, children }, () => null)
     await settle()
     assert.equal(winner().options.priority, -2)
-    assert.equal(slots.entries(browser).length, 3)
     assert.equal(api.viewing.getSnapshot(), 'a')
     assert.equal(call.reference.releases, 0)
     removeWatched()
     await settle()
     assert.equal(winner(), archive)
-    assert.equal(root.get('miorinArchivedSessionViewer'), api)
-    assert.equal(api.viewing.getSnapshot(), 'a')
-    assert.equal(calls.length, 1)
-    assert.equal(call.reference.releases, 0)
-
-    const removeOther = slots.register({ name: browser, priority: -2 }, () => null)
-    await settle()
-    assert.equal(slots.spec(mirror), undefined)
-    assert.equal(menus.size, 1)
-    assert.equal(api.viewing.getSnapshot(), 'a')
-    removeOther()
-    await settle()
-    assert.equal(winner().options.priority, -1)
     removeNative()
     await settle()
-    assert.equal(slots.entries(browser).length, 0)
-    assert.equal(slots.spec(mirror), undefined)
     assert.equal(api.viewing.getSnapshot(), 'a')
     assert.equal(call.reference.releases, 0)
-    const removeNext = mountNative()
-    await settle()
-    assert.equal(winner().options.priority, -1)
-    assert.equal(winner().inject().archive.getSnapshot(), api)
     await fiber.dispose()
     await settle()
     assert.equal(api.viewing.getSnapshot(), null)
-    assert.equal(api.open('b'), false)
-    assert.equal(injected.archive.getSnapshot(), undefined)
-    assert.equal(injected.archive.open('a'), false)
-    assert.equal(current(), null)
+    assert.deepEqual(mainIds(), [])
     assert.equal(call.reference.releases, 1)
     assert.equal(active(), 0)
     assert.equal(menus.size, 0)
-    assert.equal(slots.entries(browser).length, 1)
-    assert.equal(winner().options.priority ?? 0, 0)
     assert.equal(slots.spec(mirror), undefined)
-    assert.equal(slots.entries(action).length, 0)
-    removeNext()
   } finally {
     await root.fiber.dispose()
     shell()
