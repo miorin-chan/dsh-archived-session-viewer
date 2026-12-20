@@ -1,0 +1,5 @@
+# Activates the bundle. The Host half is inert; the Client half ships through
+# package.json `dsh.client` and carries View archived chats.
+- insert:
+    - id: dsh-archived-session-viewer
+      name: '@miorin/dsh-archived-session-viewer'
