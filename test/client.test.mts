@@ -139,6 +139,27 @@ test('serves only readable archived catalog sessions and watches only while open
   assert.equal(active(), 0)
 })
 
+test('native preview retains only the requested archive with both read permissions', () => {
+  const { ctx, viewer, access } = fixture()
+  const follow = source(false)
+  const read = ctx.remoteAccess.source
+  ctx.remoteAccess.source = (kind, id, action) => action === 'session/follow' ? follow : read(kind, id, action)
+  const retained = []
+  const reference = { release() {} }
+  ctx.sessions.retain = (id, options) => { retained.push([id, options]); return reference }
+  assert.equal(viewer.retainPreview('a'), undefined)
+  assert.equal(viewer.open('a'), true)
+  assert.equal(viewer.retainPreview('a'), undefined)
+  follow.set(true)
+  assert.equal(viewer.retainPreview('b'), undefined)
+  assert.equal(viewer.retainPreview('a'), reference)
+  reference.release()
+  access.set(false)
+  assert.equal(viewer.retainPreview('a'), undefined)
+  viewer.dispose()
+  assert.deepEqual(retained, [['a', { source: 'dsh-archived-session-viewer', facets: { conversation: true } }]])
+})
+
 test('paginates through invisible records, pins the cut and retries the failed page only', async () => {
   const { viewer, calls } = fixture()
   viewer.open('a')
@@ -253,7 +274,9 @@ test('the shipped Client registers and removes its menu, row, overlay, translati
       const api = capability()
       assert.deepEqual(Object.keys(api), ['open'])
       assert.equal(Object.keys(labels).length, 8)
-      assert.deepEqual(slots, new Set(['shell.overlay', 'sidebar.workspaces.session.row.action', 'contextMenu.icon']))
+      assert.deepEqual(slots, new Set([
+        'shell.overlay', 'archivedSessionViewer.conversation', 'sidebar.workspaces.session.row.action', 'contextMenu.icon',
+      ]))
       assert.deepEqual(menu.resolve({ sessionId: 'live' }), [])
       const [item] = menu.resolve({ sessionId: 'a' })
       assert.equal(item.label, '查看归档会话')

@@ -1,3 +1,5 @@
+import { control, readingControls } from './preview-controls.js'
+
 export const css = `
 .asv-action {
   display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; margin: -4px;
@@ -24,6 +26,18 @@ export const css = `
 .asv-status, .asv-meta { font-size: 12px; line-height: 18px }
 .asv-reader .asv-filter { width: 224px; max-width: 100%; min-width: 0 }
 .asv-reader .asv-close { width: 28px; padding: 0 }
+.asv-native {
+  display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden;
+  background: var(--dsw-alias-bg-base); user-select: text; -webkit-user-select: text;
+}
+.asv-native .asv-note { margin: auto; padding: 20px; text-align: center }
+.asv-native [data-conversation-scroll] { overscroll-behavior: contain }
+.asv-native [data-composer-seat], .asv-native [data-conversation-region="composer"],
+.asv-native [data-text-interaction-surface], .asv-native [data-conversation-tabs],
+.asv-native [data-clock] :is(button, [role="button"]):not([data-clock] > button:first-of-type),
+.asv-native :is(form, textarea, input:not([type="checkbox"]), [contenteditable="true"]) { display: none !important }
+.asv-native :is(${control}):not(${readingControls}) { cursor: default; interactivity: inert }
+.asv-native :is(button, [role="button"]):not(${readingControls}) { opacity: .55 }
 .asv-log {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; outline-offset: -3px;
   background: var(--dsw-alias-bg-base);
@@ -48,7 +62,7 @@ export const css = `
   margin: 8px 0; padding: 12px; background: var(--dsw-alias-bg-layer-1); border-radius: var(--dsw-radius-md);
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px;
 }
-@container (max-width: 580px) {
+@container (max-width: 650px) {
   .asv-header { padding: 12px 14px; gap: 8px }
   .asv-reader .asv-filter { order: 1; width: 100% }
   .asv-thread { padding: 18px 16px 24px }

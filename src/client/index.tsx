@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { IconEyeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useSyncExternalStore } from 'react'
 import { ID, LABELS } from './labels.js'
+import { CONVERSATION, NativeConversation, NativePreview } from './native.js'
 import { Reader } from './reader.js'
 import { css } from './styles.js'
 import { catalogEntry, createViewer, READ, SERVICE, type ArchivedSessionViewer } from './viewer.js'
@@ -25,13 +26,21 @@ export function apply(ctx: Context) {
 function mountReader(ctx: Context) {
   const viewer = createViewer(ctx)
   const label = ctx.locale.bind(ID)
-  const removeOverlay = ctx.slots.register({ name: 'shell.overlay', id: ID, locale: ID }, function Overlay({ t }) {
+  const removeOverlay = ctx.slots.register({
+    name: 'shell.overlay', id: ID, locale: ID,
+    children: { [CONVERSATION]: { kind: 'single', scope: 'session' } },
+  }, function Overlay({ t, SessionProvider, renderSlot, useSessionAccess }) {
     const state = useSyncExternalStore(viewer.subscribe, viewer.getSnapshot)
     return <>
       <style>{css}</style>
-      {state && <Reader key={state.id} view={state} t={t} load={viewer.load} close={viewer.close} />}
+      {state && <Reader key={state.id} view={state} t={t} load={viewer.load} close={viewer.close}
+        preview={<NativePreview id={state.id} t={t} retainPreview={viewer.retainPreview} useSessionAccess={useSessionAccess}
+          SessionProvider={SessionProvider} renderSlot={renderSlot} />} />}
     </>
   })
+  const removeConversation = ctx.slots.inject(CONVERSATION, () => ctx.slots.register({
+    name: CONVERSATION, locale: ID,
+  }, NativeConversation))
   const withdraw = ctx.provide(SERVICE, { open: viewer.open } satisfies ArchivedSessionViewer)
   const removeAction = ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
     name: 'sidebar.workspaces.session.row.action', id: ID, order: 50, locale: ID,
@@ -63,6 +72,7 @@ function mountReader(ctx: Context) {
     removeMenu()
     removeIcon()
     removeAction()
+    removeConversation()
     removeOverlay()
   }
 }

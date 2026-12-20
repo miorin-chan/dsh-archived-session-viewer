@@ -1,15 +1,16 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 // These public components come from the Web shell's seeded module table.
 import {
   Button, CodeBlock, IconArchiveOutlineRegular, IconCloseOutlineRegular, IconSearchOutlineRegular, Input,
   MarkdownText, Modal, UserMessageBubble, type MarkdownLabels,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import { archiveBlocks, matches, type Entry } from './history.js'
+import { previewEvents } from './preview-controls.js'
 import { scriptRuns } from './script-runs.js'
 import type { Translate } from './labels.js'
 import type { ReaderState, Viewer } from './viewer.js'
 
-type Props = Pick<Viewer, 'load' | 'close'> & { view: ReaderState; t: Translate }
+type Props = Pick<Viewer, 'load' | 'close'> & { view: ReaderState; t: Translate; preview: ReactNode }
 
 function Message({ row, t, markdown, filtering }: {
   row: Entry; t: Translate; markdown: MarkdownLabels; filtering: boolean
@@ -40,10 +41,14 @@ function Message({ row, t, markdown, filtering }: {
   </article>
 }
 
-export function Reader({ view, t, load, close }: Props) {
+export function Reader({ view, t, load, close, preview }: Props) {
   const [query, setQuery] = useState('')
+  const [showPreview, setShowPreview] = useState(false)
+  const available = view.status !== 'unavailable'
+  const native = available && showPreview
   const log = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const focusFilter = useRef(false)
   const term = query.trim().toLowerCase()
   const rows = useMemo(() => term ? view.entries.filter(row => matches(row, term)) : view.entries, [term, view.entries])
   const title = view.title || t('view')
@@ -51,6 +56,13 @@ export function Reader({ view, t, load, close }: Props) {
     code: { copyLabel: t('copy'), copiedLabel: t('copied') }, footnotes: t('footnotes'),
   }), [t])
   useLayoutEffect(() => { if (log.current) log.current.scrollTop = 0 }, [term])
+  useLayoutEffect(() => {
+    if (!native && focusFilter.current) {
+      focusFilter.current = false
+      search.current?.focus()
+      search.current?.select()
+    }
+  }, [native])
   function loadEarlier() {
     // The page button disappears while loading. Leave keyboard focus in the scrollable region.
     log.current?.focus({ preventScroll: true })
@@ -59,11 +71,16 @@ export function Reader({ view, t, load, close }: Props) {
 
   return <Modal headless open title={`${title} · ${t('readonly')}`} onClose={close} className="asv-reader"
     onKeyDownCapture={event => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && search.current) {
+      if (available && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
         event.stopPropagation()
-        search.current.focus()
-        search.current.select()
+        if (native) {
+          focusFilter.current = true
+          setShowPreview(false)
+        } else {
+          search.current?.focus()
+          search.current?.select()
+        }
       }
     }}>
     <div className="asv-header">
@@ -71,13 +88,16 @@ export function Reader({ view, t, load, close }: Props) {
         <h2 title={title}>{scriptRuns(title).map(({ text, script }, i) => <span key={i} data-script={script}>{text}</span>)}</h2>
         <span className="asv-status"><IconArchiveOutlineRegular size={14} />{t('readonly')}</span>
       </div>
-      {view.status !== 'unavailable' && <Input className="asv-filter" type="search" ref={search} icon={<IconSearchOutlineRegular />}
+      {available && !native && <Input className="asv-filter" type="search" ref={search} icon={<IconSearchOutlineRegular />}
         value={query} placeholder={t('filter')} aria-label={t('filter')} onChange={event => setQuery(event.currentTarget.value)} />}
+      {available && <Button type="button" size="sm" variant="outline" title={native ? t('back') : t('previewHint')}
+        onClick={() => setShowPreview(!native)}>{t(native ? 'back' : 'preview')}</Button>}
       <Button className="asv-close" size="sm" type="button" aria-label={t('close')} title={t('close')} onClick={close}>
         <IconCloseOutlineRegular size={16} />
       </Button>
     </div>
-    <div className="asv-log" ref={log} tabIndex={0} data-modal-autofocus="" role="region" aria-label={title}>
+    {native && <div className="asv-native" role="region" aria-label={t('preview')} {...previewEvents}>{preview}</div>}
+    <div className="asv-log" hidden={native} ref={log} tabIndex={0} data-modal-autofocus="" role="region" aria-label={title}>
       <div className="asv-thread">
         {view.status === 'unavailable' && <div className="asv-note" role="status">{t('unavailable')}</div>}
         {view.status === 'failed' && <div className="asv-note" role="alert">{t('failed')}

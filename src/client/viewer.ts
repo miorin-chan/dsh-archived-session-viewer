@@ -5,8 +5,14 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { readPage, type Boundary, type Entry } from './history.js'
+import { ID } from './labels.js'
+
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap { [ID]: unknown }
+}
 
 export const READ = 'session/events'
+export const FOLLOW = 'session/follow'
 export const SERVICE = 'miorinArchivedSessionViewer'
 
 export interface ArchivedSessionViewer {
@@ -112,8 +118,15 @@ export function createViewer(ctx: Context) {
     return true
   }
 
+  // The preview owns this reference. Opening the ordinary reader never retains a Session.
+  function retainPreview(id: SessionId) {
+    if (state?.id !== id || state.status === 'unavailable' || !selection(id)) return
+    if (!ctx.remoteAccess.source('session', id, FOLLOW).getSnapshot()) return
+    return ctx.sessions.retain(id, { source: ID, facets: { conversation: true } })
+  }
+
   return {
-    open, load, close, selection, access,
+    open, load, close, selection, access, retainPreview,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
