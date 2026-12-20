@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
-import type { SessionListState, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -14,11 +14,6 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 }
 
 export const PANEL = ID as MainPanelId
-
-export function catalogEntry(snapshot: SessionListState, id: SessionId) {
-  const item = snapshot.byId[id]
-  if (item?.id === id && isListedSession(item)) return item
-}
 
 type Archive = { id: SessionId; title: string } & (
   | { status: 'loading' | 'open'; reference: SessionReference }
@@ -44,8 +39,9 @@ export function createViewer(ctx: Context) {
     if (disposed || typeof id !== 'string' || !id) return
     const { phase, archivedSessionIds } = workspaces.list.getSnapshot()
     if (phase !== 'ready' || !archivedSessionIds.includes(id)) return
-    const item = catalogEntry(sessions.list.getSnapshot(), id)
-    if (item && remoteAccess.source('session', id, READ).getSnapshot()
+    const item = sessions.list.getSnapshot().byId[id]
+    if (item?.id !== id || !isListedSession(item)) return
+    if (remoteAccess.source('session', id, READ).getSnapshot()
       && remoteAccess.source('session', id, FOLLOW).getSnapshot()) return item
   }
 

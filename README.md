@@ -3,7 +3,8 @@
 [简体中文](README.zh.md)
 
 Show archived chats in the sidebar, then click a chat or select it in sidebar search.
-You can also press Enter or Space on its row, click the eye icon or choose **View archived chat** from the chat menu.
+Hover over an archived row to see whether you can open it in read-only mode.
+You can also press Enter or Space on the row or choose **View archived chat** from the chat menu.
 The chat opens in DSH’s main area with its original message groups and tool cards.
 It stays archived. Use the back arrow to return to the previous screen, or choose another chat in the sidebar.
 

@@ -345,9 +345,9 @@ test('the transcript lets reading shortcuts through and blocks paste, submission
   }
 })
 
-test('the shipped Client keeps the original eye, menu and service without sidebar discovery APIs', async () => {
+test('the shipped Client keeps the menu and service without sidebar discovery APIs', async () => {
   const root = new Context()
-  const { ctx, calls, active, current, follow, sessions, workspaces } = fixture()
+  const { ctx, calls, active, current, follow } = fixture()
   const slots = new Map()
   let language = 'zh'
   let menu, labels, mountMain, removeMain
@@ -382,35 +382,29 @@ test('the shipped Client keeps the original eye, menu and service without sideba
         language = locale
         assert.deepEqual(Object.keys(dict), Object.keys(labels.en))
         assert.ok(dict.searchTimedOut)
-        assert.equal(api.viewLabel(), dict.view)
+        assert.ok(dict.viewHint)
+        assert.equal(api.viewLabel(), dict.viewHint)
+        assert.equal(menu.resolve({ sessionId: 'a' })[0].label, dict.view)
       }
       language = 'zh'
       const chat = 'archivedSessionViewer.conversation'
-      const action = 'sidebar.workspaces.session.row.action'
-      assert.deepEqual([...slots.keys()], ['main', chat, action, 'contextMenu.icon'])
+      assert.equal(api.viewLabel(), '已归档 · 可只读查看')
+      assert.deepEqual([...slots.keys()], ['main', chat, 'contextMenu.icon'])
       assert.equal(slots.get('main').spec.key, PANEL)
       assert.deepEqual(slots.get('main').spec.children[chat], { kind: 'single', scope: 'session' })
-      assert.equal(slots.get(action).spec.order, 50)
-      assert.equal(slots.get(action).spec.id, PANEL)
+      assert.equal(slots.get('contextMenu.icon').spec.key, PANEL)
       assert.equal(menu.id, PANEL)
       const t = key => labels.zh[key]
-      const row = (sessionId = 'a') => slots.get(action).render({
-        sessionId, t, useWorkspaces: pick => pick(workspaces.getSnapshot()), useSessions: pick => pick(sessions.getSnapshot()),
-        useSessionAccess: (id, action) => ctx.remoteAccess.source('session', id, action).getSnapshot(),
-      })
       for (const sessionId of ['live', 'child', 'side', 'empty', 'missing']) {
-        assert.equal(row(sessionId), null)
         assert.deepEqual(menu.resolve({ sessionId }), [])
       }
       follow.set(false)
-      assert.equal(row(), null)
       assert.deepEqual(menu.resolve({ sessionId: 'a' }), [])
       assert.ok(menu.observe({ sessionId: 'a' }).includes(follow))
       assert.equal(api.open('a'), false)
       assert.deepEqual(ids, [])
       follow.set(true)
-      assert.equal(row().props.children.props['aria-label'], api.viewLabel())
-      row().props.children.props.onClick()
+      assert.equal(api.open('a'), true)
       assert.equal(current(), PANEL)
       assert.equal(calls.at(-1).id, 'a')
       assert.equal(api.viewing.getSnapshot(), 'a')
@@ -545,9 +539,8 @@ test('the shipped Client keeps one panel while the sidebar arrives, changes prov
     assert.match(injected.styles, /\.WorkspaceBrowser_root\s*\{/)
     assert.equal(injected.archive.open('a'), true)
     assert.equal(slots.entries(browser).length, 2)
-    assert.deepEqual(slots.entriesOfSlot(action).map(entry => entry.options.id), [PANEL])
-    assert.deepEqual(slots.entriesOfSlot(mirror).map(entry => entry.options.id), [PANEL])
-    assert.equal(slots.entriesOfSlot(mirror)[0].component, slots.entriesOfSlot(action)[0].component)
+    assert.equal(slots.entriesOfSlot(action).length, 0)
+    assert.equal(slots.entriesOfSlot(mirror).length, 0)
     assert.equal(menus.size, 1)
 
     const children = Object.fromEntries(Object.entries(archive.children)
@@ -569,7 +562,6 @@ test('the shipped Client keeps one panel while the sidebar arrives, changes prov
     const removeOther = slots.register({ name: browser, priority: -2 }, () => null)
     await settle()
     assert.equal(slots.spec(mirror), undefined)
-    assert.equal(slots.entriesOfSlot(action).length, 1)
     assert.equal(menus.size, 1)
     assert.equal(api.viewing.getSnapshot(), 'a')
     removeOther()
@@ -584,7 +576,6 @@ test('the shipped Client keeps one panel while the sidebar arrives, changes prov
     const removeNext = mountNative()
     await settle()
     assert.equal(winner().options.priority, -1)
-    assert.equal(slots.entriesOfSlot(mirror).length, 1)
     assert.equal(winner().inject().archive.getSnapshot(), api)
     await fiber.dispose()
     await settle()
