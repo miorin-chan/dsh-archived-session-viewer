@@ -71,6 +71,9 @@ DSH 0.3.0-rc.4 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mai
    规则放行原生阅读清单（复制、分支、用量、链接、文件链接与提及、压缩摘要、附件图片、代码操作、交付物与方案卡片、
    历史导航、工具折叠、会话面板只读行/打开子代理侧栏/项目目录菜单、宽度拖拽手柄），完整放行轨迹与统计两个内置只读视图，
    并放行带 `ARCHIVE_SAFE` 的第三方插件控件；屏蔽内置计划任务与时间线插件，以及未声明安全的第三方插件控件。
+   当第三方插件通过 `conversation.hero.frame`、`conversation.chat.markdown.fence` 等 HOC 或工厂插槽包裹原生内容时，JS
+   校验与 CSS `@scope (...) to (:is([data-slot-children], [data-slot-factory-children])[data-plugin^="@deepseek-ai/"])`
+   均在宿主重入边界处归还原生归属，避免包裹层误伤左侧回合导航条和正文阅读控件。
    网页链接不再截断传播，直接沿用宿主（含侧栏浏览器偏好）的原生行为。
 2. **原生标题栏**（`header:has([data-asv-badge="..."])`）：隐藏计划任务和实时共享入口，
    将 `@miorin/dsh-agent-preset-switch` 降级为静态只读展示并拦截点击与键盘激活，保留面包屑、视图切换、

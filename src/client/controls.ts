@@ -1,11 +1,14 @@
 import { ARCHIVE_SAFE } from '@miorin/dsh-session-list/archive'
 
 /** DSH slot anchors name the package that rendered their content; host packages share this scope. */
-export const NATIVE_OWNER = '@deepseek-ai/'
+const NATIVE_OWNER = '@deepseek-ai/'
 export const SELF = '@miorin/dsh-archived-session-viewer'
 export const SAFE = `[${ARCHIVE_SAFE}]`
 export const VOUCHED = `${SAFE}, ${SAFE} *`
 export const PLUGIN_ANCHOR = `[data-plugin]:not([data-plugin^="${NATIVE_OWNER}"], [data-plugin="${SELF}"])`
+/** Host HOC/factory child re-entry returns DOM ownership from a wrapping third-party plugin back to DSH. */
+export const HOST_REENTRY = `:is([data-slot-children], [data-slot-factory-children])[data-plugin^="${NATIVE_OWNER}"]`
+const PLUGIN_BOUNDARY = `${PLUGIN_ANCHOR}, ${HOST_REENTRY}`
 
 const SCHEDULE = '[data-plugin="@deepseek-ai/dsh-client-ui-schedule"]'
 const TIMELINE = '[data-plugin="@deepseek-ai/dsh-timeline"]'
@@ -105,24 +108,22 @@ function closestInside(element: Element, selector: string, root: Element): Eleme
   return hit !== null && root.contains(hit) ? hit : null
 }
 
+function inThirdPartyPlugin(element: Element, root: Element): boolean {
+  const hit = closestInside(element, PLUGIN_BOUNDARY, root)
+  return hit !== null && hit.matches(PLUGIN_ANCHOR)
+}
+
 /**
  * Whether a control inside a guarded conversation root may act.
- * Built-in mutating plugins stay blocked; third-party plugin controls require ARCHIVE_SAFE.
- * `disallowedControls` encodes the exact complement in CSS so allowed controls are those that look live.
+ * Built-in mutating plugins stay blocked; third-party plugin controls require ARCHIVE_SAFE,
+ * while host children re-entered inside a third-party HOC/factory wrapper remain native.
+ * `styles.ts` applies the exact complement in CSS so allowed controls are those that look live.
  */
 export function allowed(element: Element, root: Element): boolean {
   if (closestInside(element, BLOCKED_TRANSCRIPT_PLUGINS, root)) return false
   if (closestInside(element, SAFE, root)) return true
-  if (closestInside(element, PLUGIN_ANCHOR, root)) return false
+  if (inThirdPartyPlugin(element, root)) return false
   return element.matches(readingControls)
-}
-
-export function disallowedControls(conv: string): string {
-  return [
-    `${conv} :is(${BLOCKED_TRANSCRIPT_PLUGINS}) :is(${control})`,
-    `${conv} :is(${control}):not(${readingControls}):not(${VOUCHED})`,
-    `${conv} ${PLUGIN_ANCHOR} :is(${control}):not(${VOUCHED})`,
-  ].join(', ')
 }
 
 function elementOf(target: EventTarget | null): Element | null {
@@ -133,7 +134,7 @@ function inReadonlyOrSafe(target: Element, root: Element): boolean {
   if (closestInside(target, BLOCKED_TRANSCRIPT_PLUGINS, root)) return false
   if (closestInside(target, SAFE, root)) return true
   const view = closestInside(target, READONLY_VIEWS, root)
-  return view !== null && !closestInside(target, PLUGIN_ANCHOR, view)
+  return view !== null && !inThirdPartyPlugin(target, view)
 }
 
 function canActivate(target: Element | null, root: Element, allowProjectRow = false): boolean {

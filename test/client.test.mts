@@ -7,8 +7,8 @@ import { Context } from '@deepseek-ai/cordis'
 import { build } from 'esbuild'
 import {
   allowed, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, BLOCKED_TRANSCRIPT_PLUGINS,
-  control, DEFAULT_TERMINAL_SHORTCUT, handleConversationEvent, handleRestrictedZoneEvent, matchesShortcut,
-  PLUGIN_ANCHOR, readingControls, READONLY_VIEWS, SAFE, SELF,
+  control, DEFAULT_TERMINAL_SHORTCUT, handleConversationEvent, handleRestrictedZoneEvent, HOST_REENTRY,
+  matchesShortcut, PLUGIN_ANCHOR, readingControls, READONLY_VIEWS, SAFE, SELF,
 } from '../src/client/controls.ts'
 
 // Exercise the same controller and stylesheet generator as the Client build without a DOM or a real Session.
@@ -408,6 +408,13 @@ function node(attrs = {}, parent = null, { reading = false, isControl = false, w
       if (selector === PLUGIN_ANCHOR) {
         return 'data-plugin' in attrs && !attrs['data-plugin'].startsWith('@deepseek-ai/') && attrs['data-plugin'] !== SELF
       }
+      if (selector === HOST_REENTRY) {
+        return ('data-slot-children' in attrs || 'data-slot-factory-children' in attrs)
+          && typeof attrs['data-plugin'] === 'string' && attrs['data-plugin'].startsWith('@deepseek-ai/')
+      }
+      if (selector === `${PLUGIN_ANCHOR}, ${HOST_REENTRY}`) {
+        return el.matches(PLUGIN_ANCHOR) || el.matches(HOST_REENTRY)
+      }
       if (selector === BLOCKED_TRANSCRIPT_PLUGINS) {
         return attrs['data-plugin'] === '@deepseek-ai/dsh-client-ui-schedule' || attrs['data-plugin'] === '@deepseek-ai/dsh-timeline'
       }
@@ -466,6 +473,18 @@ test('reading controls, sidebar triggers, and ARCHIVE_SAFE plugins act; mutating
   assert.equal(allowed(button(pluginNode('@deepseek-ai/dsh-timeline'), true), root), false)
   assert.equal(allowed(button(node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-tools' }, pluginNode('@miorin/x'))), root), false,
     'native markup a plugin renders stays the plugin’s')
+
+  // Third-party HOC wrapper (e.g. dsh-session-caesura on conversation.hero.frame) leaves re-entered host children live,
+  // while blocking the HOC wrapper's own buttons and any third-party slot items nested inside host children.
+  const hocWrapper = node({ 'data-plugin': '@miorin/dsh-session-caesura', 'data-slot-children': 'conversation.hero.frame' }, root)
+  const hostReentry = node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-conversation', 'data-slot-children': 'conversation.hero.frame' }, hocWrapper)
+  const innerChat = node({ 'data-plugin': '@deepseek-ai/dsh-client-ui-chat' }, hostReentry)
+  assert.equal(allowed(button(hocWrapper), root), false, 'controls owned directly by the HOC wrapper stay blocked')
+  assert.equal(allowed(button(innerChat), root), true, 'native reading controls inside re-entered host children stay live')
+  assert.equal(allowed(button(innerChat, false), root), false, 'non-reading native controls inside host children stay blocked')
+  assert.equal(allowed(button(node({ 'data-plugin': '@miorin/dsh-session-caesura' }, innerChat)), root), false,
+    'third-party slot entries inside re-entered host children stay blocked')
+  assert.equal(allowed(button(node({ 'data-archive-safe': '' }, node({ 'data-plugin': '@miorin/dsh-repo-atelier' }, innerChat)), false), root), true)
 })
 
 test('conversation event guard passes reading, sidebar, width handles, and read-only views while blocking writes', () => {
@@ -560,6 +579,7 @@ test('scopedCss targets only the active archive and its subagents', () => {
   assert.match(cssRestorable, /data-conversation-session="a\\"1"/)
   assert.match(cssRestorable, /data-conversation-session="sub1"/)
   assert.match(cssRestorable, /data-sidebar-right-session="a\\"1"/)
+  assert.match(cssRestorable, /@scope \(.*\) to \(:is\(\[data-slot-children\], \[data-slot-factory-children\]\)\[data-plugin\^="@deepseek-ai\/"\]\)/)
   assert.match(cssRestorable, /border: 1px dashed currentColor/)
   assert.doesNotMatch(cssRestorable, /data-conversation-tabs/)
 
