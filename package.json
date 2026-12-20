@@ -22,6 +22,7 @@
   "files": [
     "index.js",
     "client.js",
+    "LICENSE.dsh-session-list",
     "LICENSE.deepseek-harness",
     "LICENSE.clsx",
     "cordis.patch.yml",

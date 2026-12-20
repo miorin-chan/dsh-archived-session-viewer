@@ -33,8 +33,8 @@
 
 [构建脚本](../scripts/build.mts)内联共享库和样式，
 运行时仅从宿主加载 React 系列模块和 `@deepseek-ai/dsh-client-ui-primitives`。
-共享库复用 DSH 的工作区组件和 `clsx`，
-随包保留 [DeepSeek 许可](../LICENSE.deepseek-harness)和 [clsx 许可](../LICENSE.clsx)。
+共享库复用 DSH 的工作区组件和 `clsx`，随包保留[共享库许可](../LICENSE.dsh-session-list)、
+[DeepSeek 许可](../LICENSE.deepseek-harness)和 [clsx 许可](../LICENSE.clsx)。
 
 ## 会话与导航
 
