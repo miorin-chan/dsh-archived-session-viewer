@@ -9,11 +9,13 @@
 [客户端入口](../src/client/index.tsx)在 `main` 注册独立面板，使用 `layout.selectPanel` 切换主区域，保留普通会话选择。
 侧栏的归档行、搜索结果、眼睛按钮与会话菜单都请求同一个面板打开目标。
 
-面板注册期间提供 `miorinArchivedSessionViewer` 服务，供共享列表和其他插件按需使用。
+面板注册期间提供 `miorinArchivedSessionViewer` 服务，供共享列表和其他插件按需使用。服务名称、
+授权项和打开结果约定由共享包的 [archive 入口](../../../packages/dsh-session-list/src/archive-service.ts)统一维护。
 
 - `open(sessionId: SessionId): boolean` 同步返回面板是否接手，后续加载和失败重试在主区域内处理。
-  「工作区切换」和「引用到新对话」仍只传会话 ID。调用方收到 `true` 后关闭选择界面。
-  缺少服务、返回 `false` 或调用失败时，调用方保留原有行为。
+  「工作区切换」和「引用到新对话」仍只传会话 ID。
+  调用方收到 `true` 后关闭选择界面。`false` 只表示拒绝该目标。
+  服务缺失、调用异常或异步返回都视为不可用，归档不会转去普通会话入口。
 - `viewing.getSnapshot()` 只返回正在查看的 `SessionId` 或 `null`。
   `viewing.subscribe(listener)` 返回取消订阅函数。
   加载中、打开成功和加载失败均保留目标编号。

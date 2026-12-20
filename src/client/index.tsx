@@ -9,9 +9,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { Button, IconEyeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { mountSessionList, type ArchiveViewer } from '@miorin/dsh-session-list'
+import { ARCHIVE_READ as READ, ARCHIVE_FOLLOW as FOLLOW, ARCHIVE_VIEWER_SERVICE } from '@miorin/dsh-session-list/archive'
 import { ID, LABELS } from './labels.js'
 import { ArchivePanel, CONVERSATION, NativeConversation } from './native.js'
-import { catalogEntry, createViewer, FOLLOW, PANEL, READ, SERVICE } from './viewer.js'
+import { catalogEntry, createViewer, PANEL } from './viewer.js'
 
 declare const __SESSION_LIST_STYLES__: string
 
@@ -36,7 +37,7 @@ function mountPanel(ctx: Context) {
     name: CONVERSATION, locale: ID,
   }, NativeConversation))
   const service: ArchiveViewer = { open: viewer.open, viewing: viewer.viewing, viewLabel: () => label('view') }
-  const withdraw = ctx.provide(SERVICE, service)
+  const withdraw = ctx.provide(ARCHIVE_VIEWER_SERVICE, service)
   const removeAction = ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
     name: 'sidebar.workspaces.session.row.action', id: ID, order: 50, locale: ID,
   }, function ViewAction({ sessionId, useWorkspaces, useSessions, useSessionAccess, t }) {

@@ -5,20 +5,19 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { ARCHIVE_READ as READ, ARCHIVE_FOLLOW as FOLLOW } from '@miorin/dsh-session-list/archive'
+import { isListedSession } from '@miorin/dsh-session-list/catalog'
 import { ID } from './labels.js'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap { [ID]: unknown }
 }
 
-export const READ = 'session/events'
-export const FOLLOW = 'session/follow'
 export const PANEL = ID as MainPanelId
-export const SERVICE = 'miorinArchivedSessionViewer'
 
 export function catalogEntry(snapshot: SessionListState, id: SessionId) {
   const item = snapshot.byId[id]
-  if (item?.id === id && item.origin !== 'subagent' && item.origin !== 'side' && !item.blank) return item
+  if (item?.id === id && isListedSession(item)) return item
 }
 
 type Archive = { id: SessionId; title: string } & (
