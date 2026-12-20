@@ -7,36 +7,27 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { IconEyeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { useSyncExternalStore } from 'react'
+import { Button, IconEyeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { ID, LABELS } from './labels.js'
-import { CONVERSATION, NativeConversation, NativePreview } from './native.js'
-import { Reader } from './reader.js'
-import { css } from './styles.js'
-import { catalogEntry, createViewer, READ, SERVICE, type ArchivedSessionViewer } from './viewer.js'
+import { ArchivePanel, CONVERSATION, NativeConversation } from './native.js'
+import { catalogEntry, createViewer, FOLLOW, PANEL, READ, SERVICE, type ArchivedSessionViewer } from './viewer.js'
 
-export const inject = ['slots', 'locale', 'remote', 'remote.session', 'workspaces', 'sessions', 'remoteAccess', 'contextMenus']
+export const inject = ['slots', 'locale', 'layout', 'workspaces', 'sessions', 'remoteAccess', 'contextMenus']
 
 export function apply(ctx: Context) {
   ctx.effect(() => ctx.locale.register(ID, LABELS))
-  ctx.effect(() => ctx.slots.inject('shell.overlay', () => mountReader(ctx)))
+  ctx.effect(() => ctx.slots.inject('main', () => mountPanel(ctx)))
 }
 
-// Keep every entry point and the optional service bound to one live display surface.
-function mountReader(ctx: Context) {
+// Keep every entry point and the optional service bound to the same main panel.
+function mountPanel(ctx: Context) {
   const viewer = createViewer(ctx)
   const label = ctx.locale.bind(ID)
-  const removeOverlay = ctx.slots.register({
-    name: 'shell.overlay', id: ID, locale: ID,
+  const removePanel = ctx.slots.register({
+    name: 'main', key: PANEL, locale: ID,
     children: { [CONVERSATION]: { kind: 'single', scope: 'session' } },
-  }, function Overlay({ t, SessionProvider, renderSlot, useSessionAccess }) {
-    const state = useSyncExternalStore(viewer.subscribe, viewer.getSnapshot)
-    return <>
-      <style>{css}</style>
-      {state && <Reader key={state.id} view={state} t={t} load={viewer.load} close={viewer.close}
-        preview={<NativePreview id={state.id} t={t} retainPreview={viewer.retainPreview} useSessionAccess={useSessionAccess}
-          SessionProvider={SessionProvider} renderSlot={renderSlot} />} />}
-    </>
+  }, function Main({ t, SessionProvider, renderSlot }) {
+    return <ArchivePanel viewer={viewer} t={t} SessionProvider={SessionProvider} renderSlot={renderSlot} />
   })
   const removeConversation = ctx.slots.inject(CONVERSATION, () => ctx.slots.register({
     name: CONVERSATION, locale: ID,
@@ -48,12 +39,14 @@ function mountReader(ctx: Context) {
     const archived = useWorkspaces((snapshot: WorkspaceSnapshot) =>
       snapshot.phase === 'ready' && snapshot.archivedSessionIds.includes(sessionId))
     const visible = useSessions((snapshot: SessionListState) => !!catalogEntry(snapshot, sessionId))
-    const allowed = useSessionAccess(sessionId, READ)
-    if (!archived || !visible || !allowed) return null
+    const readable = useSessionAccess(sessionId, READ)
+    const followable = useSessionAccess(sessionId, FOLLOW)
+    if (!archived || !visible || !readable || !followable) return null
     return <Tooltip label={t('view')} side="bottom" align="end" delayMs={500} portal>
-      <button type="button" className="asv-action" aria-label={t('view')} onClick={() => viewer.open(sessionId)}>
+      <Button type="button" size="sm" variant="toolbar" aria-label={t('view')} onClick={() => viewer.open(sessionId)}
+        style={{ width: 24, height: 24, margin: -4, padding: 0 }}>
         <IconEyeOutlineRegular size={14} />
-      </button>
+      </Button>
     </Tooltip>
   }))
 
@@ -61,7 +54,7 @@ function mountReader(ctx: Context) {
     () => <IconEyeOutlineRegular size={16} aria-hidden />))
   const removeMenu = ctx.contextMenus.register({
     id: ID, target: 'session', order: 448,
-    observe: ({ sessionId }) => [ctx.locale, ctx.workspaces.list, ctx.sessions.list, viewer.access(sessionId)],
+    observe: ({ sessionId }) => [ctx.locale, ...viewer.sources(sessionId)],
     resolve: ({ sessionId }) => viewer.selection(sessionId) ? [{
       id: 'view', label: label('view'), icon: { key: ID }, run: () => { viewer.open(sessionId) },
     }] : [],
@@ -73,6 +66,6 @@ function mountReader(ctx: Context) {
     removeIcon()
     removeAction()
     removeConversation()
-    removeOverlay()
+    removePanel()
   }
 }

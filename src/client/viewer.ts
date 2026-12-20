@@ -1,10 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
-import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionListState, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { readPage, type Boundary, type Entry } from './history.js'
 import { ID } from './labels.js'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -13,19 +13,12 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 export const READ = 'session/events'
 export const FOLLOW = 'session/follow'
+export const PANEL = ID as MainPanelId
 export const SERVICE = 'miorinArchivedSessionViewer'
 
 export interface ArchivedSessionViewer {
-  /** True means the reader took ownership, including any later load error. */
+  /** True means the main panel took ownership, including any later load error. */
   open(sessionId: SessionId): boolean
-}
-
-interface View {
-  id: SessionId
-  title: string
-  entries: readonly Entry[]
-  earlier?: Boundary
-  status: 'loading' | 'ready' | 'failed' | 'unavailable'
 }
 
 export function catalogEntry(snapshot: SessionListState, id: SessionId) {
@@ -33,108 +26,127 @@ export function catalogEntry(snapshot: SessionListState, id: SessionId) {
   if (item?.id === id && item.origin !== 'subagent' && !item.blank) return item
 }
 
-/** One reader per Client. Retain neither a Session binding nor a cache after closing. */
-export function createViewer(ctx: Context) {
-  const sessions = ctx.sessions.list
-  const workspaces = ctx.workspaces.list
-  const access = (id: SessionId) => ctx.remoteAccess.source('session', id, READ)
-  const listeners = new Set<() => void>()
-  let state: View | null = null
-  let disposed = false
-  let request: AbortController | undefined
-  let unwatch: (() => void)[] = []
+type Archive = { id: SessionId; title: string } & (
+  | { status: 'loading' | 'open'; reference: SessionReference }
+  | { status: 'failed'; reference?: never }
+)
 
-  function update(next: View | null) {
+/** One archive reference for the selected panel, independent of the main Session. */
+export function createViewer(ctx: Context) {
+  const { layout, sessions, workspaces, remoteAccess } = ctx
+  const listeners = new Set<() => void>()
+  let state: Archive | null = null
+  let previous: MainPanelId | null = null
+  let disposed = false
+  let unwatch: (() => void)[] = []
+  const activePanel = () => layout.panelInfo.getSnapshot().activePanelId
+  const sources = (id: SessionId) => [
+    sessions.list, workspaces.list, remoteAccess.source('session', id, READ), remoteAccess.source('session', id, FOLLOW),
+  ] as const
+
+  function selection(id: SessionId) {
+    if (disposed || typeof id !== 'string' || !id) return
+    const { phase, archivedSessionIds } = workspaces.list.getSnapshot()
+    if (phase !== 'ready' || !archivedSessionIds.includes(id)) return
+    const item = catalogEntry(sessions.list.getSnapshot(), id)
+    if (item && remoteAccess.source('session', id, READ).getSnapshot()
+      && remoteAccess.source('session', id, FOLLOW).getSnapshot()) return item
+  }
+
+  function update(next: Archive | null) {
     state = next
     for (const listener of listeners) listener()
   }
 
-  function selection(id: SessionId) {
-    if (disposed || typeof id !== 'string' || !id) return
-    const { phase, archivedSessionIds } = workspaces.getSnapshot()
-    if (phase !== 'ready' || !archivedSessionIds.includes(id)) return
-    const item = catalogEntry(sessions.getSnapshot(), id)
-    if (item && access(id).getSnapshot()) return item
+  function detach() {
+    // Releasing the last reference can synchronously notify the Session list.
+    for (const off of unwatch) off()
+    unwatch = []
+    const reference = state?.reference
+    state = null
+    reference?.release()
   }
 
   function clear() {
-    request?.abort()
-    request = undefined
-    for (const off of unwatch) off()
-    unwatch = []
-  }
-
-  function close() {
-    clear()
+    detach()
     update(null)
   }
 
-  function unavailable(id: SessionId) {
-    clear()
-    update({ id, title: '', status: 'unavailable', entries: [] })
-  }
-
   function refresh() {
-    if (!state || state.status === 'unavailable') return
+    if (!state) return
+    if (activePanel() !== PANEL) return clear()
     const item = selection(state.id)
-    if (!item) return unavailable(state.id)
+    if (!item) return clear()
     if (state.title !== item.displayTitle) update({ ...state, title: item.displayTitle })
   }
 
-  async function load() {
-    if (!state || request || state.status === 'unavailable' || (state.status === 'ready' && !state.earlier)) return
-    const { id, earlier, entries } = state
-    if (!selection(id)) return unavailable(id)
-    const controller = new AbortController()
-    request = controller
-    const { signal } = controller
-    if (state.status !== 'loading') update({ ...state, status: 'loading' })
+  function load(id: SessionId) {
+    detach()
+    const item = selection(id)
+    if (!item || activePanel() !== PANEL) return update(null)
+    const target = { id, title: item.displayTitle }
+    unwatch = [layout.panelInfo, ...sources(id)].map(source => source.subscribe(refresh))
+    let reference: SessionReference
     try {
-      const result = await ctx.remote.session.events({
-        address: { kind: 'session', sessionId: id }, maxMessages: 50, ...earlier,
-      }, signal)
-      if (signal.aborted || !state) return
-      if (!selection(id)) return unavailable(id)
-      if (!result.ok) throw result.error
-      const page = readPage(result.value, earlier)
-      update({ ...state, status: 'ready', entries: [...page.entries, ...entries], earlier: page.earlier })
-    } catch (error) {
-      if (signal.aborted || !state) return
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
-      if (code === 'remote-access/denied' || code === 'session/not-found') return unavailable(id)
-      update({ ...state, status: 'failed' })
-    } finally {
-      if (request === controller) request = undefined
+      reference = sessions.retain(id, { source: ID, facets: { conversation: true } })
+    } catch {
+      update({ ...target, status: 'failed' })
+      return
     }
+    update({ ...target, status: 'loading', reference })
+    // Compare the exact reference so an older attempt for the same id cannot win.
+    function failed() {
+      if (state?.reference !== reference) return
+      update({ id, title: state.title, status: 'failed' })
+      reference.release()
+    }
+    void reference.ready.then(({ session }) => {
+      if (state?.reference !== reference) return
+      if (session.getSnapshot().openState !== 'open') return failed()
+      update({ ...state, status: 'open' })
+    }, failed)
+    refresh()
   }
 
   function open(id: SessionId): boolean {
-    const item = selection(id)
-    if (!item) return false
-    clear()
-    unwatch = [sessions.subscribe(refresh), workspaces.subscribe(refresh), access(id).subscribe(refresh)]
-    update({ id, title: item.displayTitle, status: 'loading', entries: [] })
-    void load()
-    return true
+    if (!selection(id)) return false
+    const from = activePanel()
+    try {
+      layout.selectPanel(PANEL)
+    } catch {
+      // The main slot may have been withdrawn while a caller still had the service.
+      return false
+    }
+    if (from !== PANEL) previous = from
+    if (state?.id !== id || state.status === 'failed') load(id)
+    return state?.id === id
   }
 
-  // The preview owns this reference. Opening the ordinary reader never retains a Session.
-  function retainPreview(id: SessionId) {
-    if (state?.id !== id || state.status === 'unavailable' || !selection(id)) return
-    if (!ctx.remoteAccess.source('session', id, FOLLOW).getSnapshot()) return
-    return ctx.sessions.retain(id, { source: ID, facets: { conversation: true } })
+  function back() {
+    if (activePanel() !== PANEL) return
+    try {
+      layout.selectPanel(previous)
+    } catch {
+      // A plugin that provided the previous panel may have been disabled.
+      layout.selectPanel(null)
+    }
   }
 
   return {
-    open, load, close, selection, access, retainPreview,
+    open, back, selection, sources,
+    retry() { if (state && state.status !== 'loading') load(state.id) },
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     getSnapshot: () => state,
-    dispose() { disposed = true; close(); listeners.clear() },
+    dispose() {
+      disposed = true
+      back()
+      clear()
+      listeners.clear()
+    },
   }
 }
 
 export type Viewer = ReturnType<typeof createViewer>
-export type ReaderState = NonNullable<ReturnType<Viewer['getSnapshot']>>

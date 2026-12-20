@@ -1,7 +1,7 @@
 import type { HTMLAttributes, KeyboardEvent, SyntheticEvent } from 'react'
 
 // DSH 0.3.0-rc.4 places copy first in each message's action row. Keep the other
-// buttons out of the preview even when another plugin contributes a new action.
+// buttons out of the archive even when another plugin contributes a new action.
 export const readingControls = [
   '[data-clock] > button:first-of-type',
   '[data-code-block-banner] button',
@@ -37,7 +37,7 @@ function guardPress(event: SyntheticEvent<HTMLDivElement>) {
 function guardKey(event: KeyboardEvent<HTMLDivElement>) {
   if (event.key === 'Escape' || event.key === 'Tab') return
   if (event.metaKey || event.ctrlKey) {
-    if (!['a', 'c'].includes(event.key.toLowerCase())) block(event)
+    if (!['a', 'c', 'f'].includes(event.key.toLowerCase())) block(event)
     return
   }
   if (event.key === 'Enter' || event.key === ' ') {
@@ -47,8 +47,8 @@ function guardKey(event: KeyboardEvent<HTMLDivElement>) {
   if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'Shift'].includes(event.key)) block(event)
 }
 
-// Limit interception to the embedded chat. The enclosing modal owns Find, Tab and Escape.
-export const previewEvents: HTMLAttributes<HTMLDivElement> = {
+// Only the read-only transcript handles these events. Sidebar and panel navigation stay native.
+export const archiveEvents: HTMLAttributes<HTMLDivElement> = {
   onPointerDownCapture: guardPress, onMouseDownCapture: guardPress, onClickCapture: guardActivation,
   onDoubleClickCapture: block, onAuxClickCapture: block, onContextMenuCapture: block,
   onKeyDownCapture: guardKey, onBeforeInputCapture: block, onPasteCapture: block, onCutCapture: block,
