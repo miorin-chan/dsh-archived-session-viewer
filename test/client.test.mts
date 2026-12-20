@@ -10,15 +10,16 @@ import { archiveEvents } from '../src/client/controls.ts'
 const code = await build({ entryPoints: ['src/client/viewer.ts'], write: false, bundle: true, format: 'esm' })
 const { createViewer, PANEL } = await import(`data:text/javascript;base64,${Buffer.from(code.outputFiles[0].contents).toString('base64')}`)
 const require = createRequire(import.meta.url)
-let bundle
-globalThis.window = { __ModuleLoader__: { load(registration) { bundle = registration } } }
+const modules = new Map()
+globalThis.window = { __ModuleLoader__: { load({ id, factory }) { modules.set(id, factory) } } }
+await import('@deepseek-ai/dsh-client-ui-slots/client')
 await import('../client.js')
-assert.equal(bundle.id, '@miorin/dsh-archived-session-viewer')
-const plugin = bundle.factory(name => {
+const { SlotCore } = modules.get('@deepseek-ai/dsh-client-ui-slots')(require)
+const plugin = modules.get('@miorin/dsh-archived-session-viewer')(name => {
   if (name === '@deepseek-ai/dsh-client-ui-primitives') return {
     Tooltip: 'tooltip', Button: 'button', Tag: 'span', IconEyeOutlineRegular: 'svg', IconChevronLeftOutlineRegular: 'svg',
   }
-  if (name === 'react') return { useSyncExternalStore: (_, getSnapshot) => getSnapshot() }
+  if (name === 'react') return { ...require(name), useSyncExternalStore: (_, getSnapshot) => getSnapshot() }
   assert.equal(name, 'react/jsx-runtime')
   return require(name)
 })
@@ -34,11 +35,12 @@ function source(value) {
 }
 
 function fixture() {
-  const items = ['a', 'b', 'live', 'child', 'empty'].map(id => [id, {
-    id, displayTitle: id.toUpperCase(), origin: id === 'child' ? 'subagent' : 'user', blank: id === 'empty',
+  const origins = { child: 'subagent', side: 'side', b: 'rewind' }
+  const items = ['a', 'b', 'live', 'child', 'side', 'empty'].map(id => [id, {
+    id, displayTitle: id.toUpperCase(), origin: origins[id], blank: id === 'empty',
   }])
   const sessions = source({ byId: Object.fromEntries(items), currentId: 'live' })
-  const workspaces = source({ phase: 'ready', archivedSessionIds: ['a', 'b', 'child', 'empty', 'missing'] })
+  const workspaces = source({ phase: 'ready', archivedSessionIds: ['a', 'b', 'child', 'side', 'empty', 'missing'] })
   const read = source(true)
   const follow = source(true)
   const panel = source({ activePanelId: null })
@@ -88,7 +90,7 @@ function fixture() {
 
 test('only eligible archives can replace the central panel', () => {
   const { viewer, calls, read, follow, workspaces, active, current, available } = fixture()
-  for (const id of ['live', 'missing', 'child', 'empty', '', null, 10]) assert.equal(viewer.open(id), false)
+  for (const id of ['live', 'missing', 'child', 'side', 'empty', '', null, 10]) assert.equal(viewer.open(id), false)
   for (const permission of [read, follow]) {
     permission.set(false)
     assert.equal(viewer.open('a'), false)
@@ -103,12 +105,57 @@ test('only eligible archives can replace the central panel', () => {
   assert.equal(current(), null)
   assert.equal(active(), 0)
   assert.equal(calls.length, 0)
+  assert.equal(viewer.viewing.getSnapshot(), null)
   available.add(PANEL)
   assert.equal(viewer.open('a'), true)
   assert.equal(current(), PANEL)
   assert.equal(viewer.open('live'), false)
   assert.equal(viewer.getSnapshot().id, 'a')
   viewer.dispose()
+})
+
+test('the list sees only committed IDs across loading, failure, retry, rename and handoff', async () => {
+  const { viewer, calls, sessions, active } = fixture()
+  const { getSnapshot, subscribe } = viewer.viewing
+  assert.equal(getSnapshot(), null)
+  const changes = []
+  const stop = subscribe(() => changes.push(getSnapshot()))
+  assert.equal(active(), 0)
+  assert.equal(viewer.open('a'), true)
+  assert.equal(getSnapshot(), 'a')
+  calls[0].reject(new Error('offline'))
+  await settle()
+  assert.equal(getSnapshot(), 'a')
+  assert.equal(viewer.open('a'), true)
+  calls[1].finish()
+  await settle()
+  const { byId } = sessions.getSnapshot()
+  sessions.set({ ...sessions.getSnapshot(), byId: { ...byId, a: { ...byId.a, displayTitle: 'Renamed' } } })
+  assert.equal(viewer.open('side'), false)
+  assert.equal(getSnapshot(), 'a')
+  assert.deepEqual(changes, ['a'])
+
+  const duringRelease = []
+  const off = sessions.subscribe(() => duringRelease.push(getSnapshot()))
+  assert.equal(viewer.open('b'), true)
+  off()
+  assert.deepEqual(duringRelease, ['a'])
+  assert.equal(getSnapshot(), 'b')
+  assert.deepEqual(changes, ['a', 'b'])
+  stop()
+  assert.equal(active(), 5)
+  const next = []
+  const unsubscribe = subscribe(() => next.push(getSnapshot()))
+  assert.equal(getSnapshot(), 'b')
+  assert.deepEqual(calls.map(call => call.reference.releases), [1, 1, 0])
+  viewer.back()
+  calls[2].finish()
+  await settle()
+  assert.deepEqual(changes, ['a', 'b'])
+  assert.deepEqual(next, [null])
+  assert.equal(active(), 0)
+  assert.equal(calls[2].reference.releases, 1)
+  unsubscribe()
 })
 
 test('opening the same archive reuses its binding and preserves the current conversation', async () => {
@@ -163,6 +210,7 @@ test('native navigation away releases the reference and wins over late responses
   ctx.layout.selectPanel('settings')
   assert.equal(calls[0].reference.releases, 1)
   assert.equal(viewer.getSnapshot(), null)
+  assert.equal(viewer.viewing.getSnapshot(), null)
   assert.equal(active(), 0)
   calls[0].finish()
   await settle()
@@ -189,6 +237,7 @@ test('a permission withdrawn while opening precludes a late binding even after i
   const { viewer, follow, calls, active } = fixture()
   viewer.open('a')
   follow.set(false)
+  assert.equal(viewer.viewing.getSnapshot(), null)
   follow.set(true)
   calls[0].finish()
   await settle()
@@ -200,9 +249,35 @@ test('a permission withdrawn while opening precludes a late binding even after i
   viewer.dispose()
 })
 
-for (const loss of ['read', 'follow', 'restored', 'missing', 'pending']) {
+for (const mode of ['throw', 'return']) {
+  test(`a permission revoked inside retain keeps the archive out of the list (${mode})`, async () => {
+    const { ctx, viewer, read, active, calls } = fixture()
+    const ids = []
+    const retain = ctx.sessions.retain
+    viewer.viewing.subscribe(() => ids.push(viewer.viewing.getSnapshot()))
+    ctx.sessions.retain = (...args) => {
+      read.set(false)
+      if (mode === 'throw') throw new Error('denied')
+      return retain(...args)
+    }
+    assert.equal(viewer.open('a'), false)
+    if (mode === 'return') {
+      assert.equal(calls[0].reference.releases, 1)
+      calls[0].reject(new Error('cancelled'))
+      await settle()
+    }
+    assert.equal(viewer.getSnapshot(), null)
+    assert.deepEqual(ids, [])
+    assert.equal(active(), 0)
+    viewer.dispose()
+  })
+}
+
+for (const loss of ['read', 'follow', 'restored', 'missing', 'side', 'pending']) {
   test(`withdraws a visible archive on ${loss} and stops observing it`, async () => {
     const { viewer, sessions, workspaces, read, follow, calls, active, current } = fixture()
+    const ids = []
+    const stop = viewer.viewing.subscribe(() => ids.push(viewer.viewing.getSnapshot()))
     viewer.open('a')
     calls[0].finish()
     await settle()
@@ -212,8 +287,11 @@ for (const loss of ['read', 'follow', 'restored', 'missing', 'pending']) {
     if (loss === 'restored') workspaces.set({ phase: 'ready', archivedSessionIds: [] })
     if (loss === 'pending') workspaces.set({ phase: 'pending', archivedSessionIds: ['a'] })
     if (loss === 'missing') sessions.set({ byId: {} })
+    if (loss === 'side') sessions.set({ byId: { a: { ...sessions.getSnapshot().byId.a, origin: 'side' } } })
     assert.equal(viewer.getSnapshot(), null)
     assert.equal(viewer.open('a'), false)
+    assert.deepEqual(ids, ['a', null])
+    stop()
     assert.equal(calls[0].reference.releases, 1)
     assert.equal(active(), 0)
     viewer.back()
@@ -231,6 +309,7 @@ for (const mode of ['throw', 'reject', 'error']) {
     if (mode === 'error') calls[0].finish('error')
     await settle()
     assert.equal(viewer.getSnapshot().status, 'failed')
+    assert.equal(viewer.viewing.getSnapshot(), 'a')
     assert.equal(viewer.getSnapshot().reference, undefined)
     if (mode !== 'throw') assert.equal(calls[0].reference.releases, 1)
     ctx.sessions.retain = retain
@@ -240,7 +319,9 @@ for (const mode of ['throw', 'reject', 'error']) {
     calls.at(-1).finish()
     await settle()
     assert.equal(viewer.getSnapshot().status, 'open')
+    assert.equal(viewer.viewing.getSnapshot(), 'a')
     viewer.dispose()
+    assert.equal(viewer.viewing.getSnapshot(), null)
     assert.equal(calls.at(-1).reference.releases, 1)
     assert.equal(active(), 0)
   })
@@ -264,14 +345,15 @@ test('the transcript lets reading shortcuts through and blocks paste, submission
   }
 })
 
-test('the shipped Client binds row, menu, native Chat and optional service to a keyed main panel', async () => {
+test('the shipped Client keeps the original eye, menu and service without sidebar discovery APIs', async () => {
   const root = new Context()
   const { ctx, calls, active, current, follow, sessions, workspaces } = fixture()
   const slots = new Map()
+  let language = 'zh'
   let menu, labels, mountMain, removeMain
   const services = {
     ...ctx,
-    locale: { register(id, dict) { labels = dict; return () => { labels = undefined } }, bind: () => key => labels.zh[key] },
+    locale: { register(id, dict) { labels = dict; return () => { labels = undefined } }, bind: () => key => labels[language][key] },
     contextMenus: { register(item) { menu = item; return () => { menu = undefined } } },
     slots: {
       inject(slot, run) {
@@ -290,32 +372,54 @@ test('the shipped Client binds row, menu, native Chat and optional service to a 
     for (let round = 0; round < 2; round++) {
       const fiber = await root.plugin(plugin)
       const api = capability()
-      assert.deepEqual(Object.keys(api), ['open'])
-      assert.equal(Object.keys(labels).length, 8)
-      for (const dict of Object.values(labels)) assert.deepEqual(Object.keys(dict), Object.keys(labels.en))
+      assert.deepEqual(Object.keys(api).sort(), ['open', 'viewLabel', 'viewing'])
+      assert.deepEqual(Object.keys(api.viewing).sort(), ['getSnapshot', 'subscribe'])
+      assert.equal(api.viewing.getSnapshot(), null)
+      const ids = []
+      api.viewing.subscribe(() => ids.push(api.viewing.getSnapshot()))
+      assert.deepEqual(Object.keys(labels).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
+      for (const [locale, dict] of Object.entries(labels)) {
+        language = locale
+        assert.deepEqual(Object.keys(dict), Object.keys(labels.en))
+        assert.ok(dict.searchTimedOut)
+        assert.equal(api.viewLabel(), dict.view)
+      }
+      language = 'zh'
       const chat = 'archivedSessionViewer.conversation'
       const action = 'sidebar.workspaces.session.row.action'
       assert.deepEqual([...slots.keys()], ['main', chat, action, 'contextMenu.icon'])
       assert.equal(slots.get('main').spec.key, PANEL)
       assert.deepEqual(slots.get('main').spec.children[chat], { kind: 'single', scope: 'session' })
-      assert.deepEqual(menu.resolve({ sessionId: 'live' }), [])
+      assert.equal(slots.get(action).spec.order, 50)
+      assert.equal(slots.get(action).spec.id, PANEL)
+      assert.equal(menu.id, PANEL)
       const t = key => labels.zh[key]
-      const row = () => slots.get(action).render({
-        sessionId: 'a', t, useWorkspaces: pick => pick(workspaces.getSnapshot()), useSessions: pick => pick(sessions.getSnapshot()),
+      const row = (sessionId = 'a') => slots.get(action).render({
+        sessionId, t, useWorkspaces: pick => pick(workspaces.getSnapshot()), useSessions: pick => pick(sessions.getSnapshot()),
         useSessionAccess: (id, action) => ctx.remoteAccess.source('session', id, action).getSnapshot(),
       })
+      for (const sessionId of ['live', 'child', 'side', 'empty', 'missing']) {
+        assert.equal(row(sessionId), null)
+        assert.deepEqual(menu.resolve({ sessionId }), [])
+      }
       follow.set(false)
       assert.equal(row(), null)
       assert.deepEqual(menu.resolve({ sessionId: 'a' }), [])
       assert.ok(menu.observe({ sessionId: 'a' }).includes(follow))
+      assert.equal(api.open('a'), false)
+      assert.deepEqual(ids, [])
       follow.set(true)
+      assert.equal(row().props.children.props['aria-label'], api.viewLabel())
       row().props.children.props.onClick()
       assert.equal(current(), PANEL)
       assert.equal(calls.at(-1).id, 'a')
+      assert.equal(api.viewing.getSnapshot(), 'a')
       const [item] = menu.resolve({ sessionId: 'b' })
       assert.equal(item.label, '查看归档会话')
       item.run()
       assert.equal(calls.at(-1).id, 'b')
+      assert.equal(calls.at(-2).reference.releases, 1)
+      assert.equal(api.viewing.getSnapshot(), 'b')
       const main = slots.get('main').render({
         t, SessionProvider: 'session-provider', renderSlot: (name, props) => [name, props.target],
       })
@@ -342,6 +446,8 @@ test('the shipped Client binds row, menu, native Chat and optional service to a 
       assert.deepEqual(render(props).props.children, ['conversation.session', { view: 'chat' }])
       assert.equal(factories, 1)
       removeMain()
+      assert.deepEqual(ids, ['a', 'b', null])
+      assert.equal(api.viewing.getSnapshot(), null)
       assert.equal(capability(), undefined)
       assert.equal(slots.size, 0)
       assert.equal(menu, undefined)
@@ -351,9 +457,14 @@ test('the shipped Client binds row, menu, native Chat and optional service to a 
       mountMain()
       assert.equal(api.open('a'), false)
       const next = capability()
+      assert.notEqual(next, api)
+      assert.equal(next.viewing.getSnapshot(), null)
       assert.equal(next.open('b'), true)
+      assert.equal(next.viewing.getSnapshot(), 'b')
       await fiber.dispose()
       assert.equal(capability(), undefined)
+      assert.equal(next.viewing.getSnapshot(), null)
+      assert.deepEqual(ids, ['a', 'b', null])
       assert.equal(calls.at(-1).reference.releases, 1)
       assert.equal(next.open('b'), false)
       assert.equal(active(), 0)
@@ -362,4 +473,136 @@ test('the shipped Client binds row, menu, native Chat and optional service to a 
       assert.equal(slots.size, 0)
     }
   } finally { await root.fiber.dispose() }
+})
+
+test('the shipped Client keeps one panel while the sidebar arrives, changes provider and disappears', async () => {
+  const root = new Context()
+  const { ctx, calls, active, current } = fixture()
+  const slots = new SlotCore()
+  const browser = 'sidebar.workspaces'
+  const action = 'sidebar.workspaces.session.row.action'
+  const mirror = `dsh-session-list.archive.${action}`
+  const single = { kind: 'single', scope: 'root' }
+  const keyed = { kind: 'keyed', scope: 'root' }
+  const list = { kind: 'list', scope: 'root' }
+  const shell = slots.register({ name: 'root', children: { main: keyed, [browser]: single, 'contextMenu.icon': keyed } }, () => null)
+  // SlotCore supplies the host's real priority, collision and child lifetime rules.
+  // Adapt only the renderer's declaration-scoped injection method for the fixture.
+  slots.inject = (name, mount) => {
+    let remove
+    function sync() {
+      remove?.()
+      remove = slots.spec(name) && mount()
+    }
+    const stop = slots.subscribeDeclaration(name, sync)
+    sync()
+    return () => { stop(); remove?.() }
+  }
+  const actions = Object.fromEntries([
+    'settleWorkspaceAction', 'startSession', 'open', 'searchSessions', 'requestSessionRename', 'notifyArchivedNotOpenable',
+    'renameWorkspace', 'deleteWorkspace', 'insertWorkspaceBefore', 'unarchiveSession', 'createWorkspace',
+    'requestSearch', 'requestAddWorkspace', 'closeAddWorkspace', 'setDirectoryBusy',
+  ].map(name => [name, () => {}]))
+  const hooks = Object.fromEntries([
+    'workspaceActionRequest', 'contextMenuOpener', 'directoryFlow', 'hostInfo', 'workspaceShortcuts', 'shortcuts',
+  ].map(name => [name, source(null)]))
+  const store = { spec: { persist: 'dsh.workspace.view.v5' }, create() {} }
+  const mountNative = () => slots.register({
+    name: browser, locale: 'workspace', store,
+    children: {
+      'sidebar.workspaces.directoryFlow': single, [action]: list, 'sidebar.session.row.hover': list,
+      'sidebar.session.row.leading': { ...list, inline: true }, 'sidebar.session.row.trailing': { ...list, inline: true },
+    },
+    inject: () => ({ ...actions, hooks, searchResultLimit: 20 }),
+  }, () => null)
+  const menus = new Set()
+  try {
+    for (const [key, service] of Object.entries(ctx)) root.provide(key, service)
+    root.provide('slots', slots)
+    root.provide('locale', { register: () => () => {}, bind: () => key => key })
+    root.provide('contextMenus', { register(item) { menus.add(item); return () => menus.delete(item) } })
+    const fiber = await root.plugin(plugin)
+    const api = root.get('miorinArchivedSessionViewer')
+    assert.equal(menus.size, 1)
+    assert.equal(slots.entries(browser).length, 0)
+    // Existing consumers only know open(id) and require a synchronous boolean.
+    const { open } = api
+    assert.equal(open('live'), false)
+    assert.equal(open('a'), true)
+    const [call] = calls
+    call.finish()
+    await settle()
+    const removeNative = mountNative()
+    await settle()
+    const winner = () => slots.entriesOfSlot(browser)[0]
+    const archive = winner()
+    assert.equal(archive.options.priority, -1)
+    assert.equal(archive.store, store)
+    const injected = archive.inject()
+    assert.equal(injected.role, 'archive')
+    assert.equal(injected.archive.getSnapshot(), api)
+    assert.equal(injected.searchTimedOut(), 'searchTimedOut')
+    assert.match(injected.styles, /\.WorkspaceBrowser_root\s*\{/)
+    assert.equal(injected.archive.open('a'), true)
+    assert.equal(slots.entries(browser).length, 2)
+    assert.deepEqual(slots.entriesOfSlot(action).map(entry => entry.options.id), [PANEL])
+    assert.deepEqual(slots.entriesOfSlot(mirror).map(entry => entry.options.id), [PANEL])
+    assert.equal(slots.entriesOfSlot(mirror)[0].component, slots.entriesOfSlot(action)[0].component)
+    assert.equal(menus.size, 1)
+
+    const children = Object.fromEntries(Object.entries(archive.children)
+      .map(([key, spec]) => [key.replace('dsh-session-list.archive.', 'dsh-session-list.watched.'), spec]))
+    const removeWatched = slots.register({ name: browser, priority: -2, children }, () => null)
+    await settle()
+    assert.equal(winner().options.priority, -2)
+    assert.equal(slots.entries(browser).length, 3)
+    assert.equal(api.viewing.getSnapshot(), 'a')
+    assert.equal(call.reference.releases, 0)
+    removeWatched()
+    await settle()
+    assert.equal(winner(), archive)
+    assert.equal(root.get('miorinArchivedSessionViewer'), api)
+    assert.equal(api.viewing.getSnapshot(), 'a')
+    assert.equal(calls.length, 1)
+    assert.equal(call.reference.releases, 0)
+
+    const removeOther = slots.register({ name: browser, priority: -2 }, () => null)
+    await settle()
+    assert.equal(slots.spec(mirror), undefined)
+    assert.equal(slots.entriesOfSlot(action).length, 1)
+    assert.equal(menus.size, 1)
+    assert.equal(api.viewing.getSnapshot(), 'a')
+    removeOther()
+    await settle()
+    assert.equal(winner().options.priority, -1)
+    removeNative()
+    await settle()
+    assert.equal(slots.entries(browser).length, 0)
+    assert.equal(slots.spec(mirror), undefined)
+    assert.equal(api.viewing.getSnapshot(), 'a')
+    assert.equal(call.reference.releases, 0)
+    const removeNext = mountNative()
+    await settle()
+    assert.equal(winner().options.priority, -1)
+    assert.equal(slots.entriesOfSlot(mirror).length, 1)
+    assert.equal(winner().inject().archive.getSnapshot(), api)
+    await fiber.dispose()
+    await settle()
+    assert.equal(api.viewing.getSnapshot(), null)
+    assert.equal(api.open('b'), false)
+    assert.equal(injected.archive.getSnapshot(), undefined)
+    assert.equal(injected.archive.open('a'), false)
+    assert.equal(current(), null)
+    assert.equal(call.reference.releases, 1)
+    assert.equal(active(), 0)
+    assert.equal(menus.size, 0)
+    assert.equal(slots.entries(browser).length, 1)
+    assert.equal(winner().options.priority ?? 0, 0)
+    assert.equal(slots.spec(mirror), undefined)
+    assert.equal(slots.entries(action).length, 0)
+    removeNext()
+  } finally {
+    await root.fiber.dispose()
+    shell()
+  }
 })

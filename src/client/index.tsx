@@ -8,9 +8,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { Button, IconEyeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { mountSessionList, type ArchiveViewer } from '@miorin/dsh-session-list'
 import { ID, LABELS } from './labels.js'
 import { ArchivePanel, CONVERSATION, NativeConversation } from './native.js'
-import { catalogEntry, createViewer, FOLLOW, PANEL, READ, SERVICE, type ArchivedSessionViewer } from './viewer.js'
+import { catalogEntry, createViewer, FOLLOW, PANEL, READ, SERVICE } from './viewer.js'
+
+declare const __SESSION_LIST_STYLES__: string
 
 export const inject = ['slots', 'locale', 'layout', 'workspaces', 'sessions', 'remoteAccess', 'contextMenus']
 
@@ -32,7 +35,8 @@ function mountPanel(ctx: Context) {
   const removeConversation = ctx.slots.inject(CONVERSATION, () => ctx.slots.register({
     name: CONVERSATION, locale: ID,
   }, NativeConversation))
-  const withdraw = ctx.provide(SERVICE, { open: viewer.open } satisfies ArchivedSessionViewer)
+  const service: ArchiveViewer = { open: viewer.open, viewing: viewer.viewing, viewLabel: () => label('view') }
+  const withdraw = ctx.provide(SERVICE, service)
   const removeAction = ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
     name: 'sidebar.workspaces.session.row.action', id: ID, order: 50, locale: ID,
   }, function ViewAction({ sessionId, useWorkspaces, useSessions, useSessionAccess, t }) {
@@ -56,11 +60,15 @@ function mountPanel(ctx: Context) {
     id: ID, target: 'session', order: 448,
     observe: ({ sessionId }) => [ctx.locale, ...viewer.sources(sessionId)],
     resolve: ({ sessionId }) => viewer.selection(sessionId) ? [{
-      id: 'view', label: label('view'), icon: { key: ID }, run: () => { viewer.open(sessionId) },
+      id: 'view', label: service.viewLabel(), icon: { key: ID }, run: () => { viewer.open(sessionId) },
     }] : [],
+  })
+  const removeList = mountSessionList(ctx, {
+    role: 'archive', viewer: service, styles: __SESSION_LIST_STYLES__, searchTimedOut: () => label('searchTimedOut'),
   })
   return () => {
     viewer.dispose()
+    removeList()
     withdraw()
     removeMenu()
     removeIcon()

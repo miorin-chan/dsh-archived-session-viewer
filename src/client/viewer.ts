@@ -16,14 +16,9 @@ export const FOLLOW = 'session/follow'
 export const PANEL = ID as MainPanelId
 export const SERVICE = 'miorinArchivedSessionViewer'
 
-export interface ArchivedSessionViewer {
-  /** True means the main panel took ownership, including any later load error. */
-  open(sessionId: SessionId): boolean
-}
-
 export function catalogEntry(snapshot: SessionListState, id: SessionId) {
   const item = snapshot.byId[id]
-  if (item?.id === id && item.origin !== 'subagent' && !item.blank) return item
+  if (item?.id === id && item.origin !== 'subagent' && item.origin !== 'side' && !item.blank) return item
 }
 
 type Archive = { id: SessionId; title: string } & (
@@ -35,6 +30,8 @@ type Archive = { id: SessionId; title: string } & (
 export function createViewer(ctx: Context) {
   const { layout, sessions, workspaces, remoteAccess } = ctx
   const listeners = new Set<() => void>()
+  const viewingListeners = new Set<() => void>()
+  let viewingId: SessionId | null = null
   let state: Archive | null = null
   let previous: MainPanelId | null = null
   let disposed = false
@@ -55,6 +52,12 @@ export function createViewer(ctx: Context) {
 
   function update(next: Archive | null) {
     state = next
+    // A synchronous release during a switch or retry must not publish an intermediate null.
+    const id = next?.id ?? null
+    if (id !== viewingId) {
+      viewingId = id
+      for (const listener of viewingListeners) listener()
+    }
     for (const listener of listeners) listener()
   }
 
@@ -82,20 +85,27 @@ export function createViewer(ctx: Context) {
 
   function load(id: SessionId) {
     detach()
-    const item = selection(id)
-    if (!item || activePanel() !== PANEL) return update(null)
-    const target = { id, title: item.displayTitle }
+    if (!selection(id) || activePanel() !== PANEL) return update(null)
     unwatch = [layout.panelInfo, ...sources(id)].map(source => source.subscribe(refresh))
-    let reference: SessionReference
+    let reference: SessionReference | undefined
     try {
       reference = sessions.retain(id, { source: ID, facets: { conversation: true } })
     } catch {
-      update({ ...target, status: 'failed' })
+      // A failed retain can still show Retry if the panel and permissions are intact.
+    }
+    // A synchronous revocation during retain ran refresh before a new state existed.
+    const item = selection(id)
+    if (!item || activePanel() !== PANEL) {
+      clear()
+      void reference?.ready.catch(() => {})
+      reference?.release()
       return
     }
+    const target = { id, title: item.displayTitle }
+    if (!reference) return update({ ...target, status: 'failed' })
     update({ ...target, status: 'loading', reference })
     // Compare the exact reference so an older attempt for the same id cannot win.
-    function failed() {
+    const failed = () => {
       if (state?.reference !== reference) return
       update({ id, title: state.title, status: 'failed' })
       reference.release()
@@ -105,7 +115,6 @@ export function createViewer(ctx: Context) {
       if (session.getSnapshot().openState !== 'open') return failed()
       update({ ...state, status: 'open' })
     }, failed)
-    refresh()
   }
 
   function open(id: SessionId): boolean {
@@ -134,6 +143,13 @@ export function createViewer(ctx: Context) {
 
   return {
     open, back, selection, sources,
+    viewing: {
+      getSnapshot: () => viewingId,
+      subscribe(listener: () => void) {
+        if (!disposed) viewingListeners.add(listener)
+        return () => { viewingListeners.delete(listener) }
+      },
+    },
     retry() { if (state && state.status !== 'loading') load(state.id) },
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -144,6 +160,7 @@ export function createViewer(ctx: Context) {
       disposed = true
       back()
       clear()
+      viewingListeners.clear()
       listeners.clear()
     },
   }

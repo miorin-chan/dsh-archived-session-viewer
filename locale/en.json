@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "View archived chats",
-    "description": "Open an archived chat from its row menu to read it without restoring it."
+    "description": "Read archived chats from the sidebar, search or a chat menu without restoring them."
   }
 }

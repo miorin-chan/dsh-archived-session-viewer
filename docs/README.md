@@ -7,17 +7,39 @@
 
 插件依赖 DSH 0.3.0-rc.4 的客户端插槽与共享模块。Host 入口为空，不增加读取接口或存储。
 [客户端入口](../src/client/index.tsx)在 `main` 注册独立面板，使用 `layout.selectPanel` 切换主区域，保留普通会话选择。
-侧栏行尾按钮与会话菜单使用同一入口，侧栏整行点击和原生搜索继续由 DSH 处理。
+侧栏的归档行、搜索结果、眼睛按钮与会话菜单都请求同一个面板打开目标。
 
-面板注册期间提供 `miorinArchivedSessionViewer` 服务，唯一方法为 `open(sessionId: SessionId): boolean`。
-返回 `true` 表示面板已接手，后续加载和失败重试在主区域内处理。
-调用方收到 `true` 后关闭自己的选择界面。缺少服务、返回 `false` 或调用失败时，调用方保留原有行为。
-「工作区切换」和「引用到新对话」只传会话 ID，不传消息位置。
-各插件可独立启停。
+面板注册期间提供 `miorinArchivedSessionViewer` 服务，供共享列表和其他插件按需使用。
+
+- `open(sessionId: SessionId): boolean` 同步返回面板是否接手，后续加载和失败重试在主区域内处理。
+  「工作区切换」和「引用到新对话」仍只传会话 ID。调用方收到 `true` 后关闭选择界面。
+  缺少服务、返回 `false` 或调用失败时，调用方保留原有行为。
+- `viewing.getSnapshot()` 只返回正在查看的 `SessionId` 或 `null`。
+  `viewing.subscribe(listener)` 返回取消订阅函数。
+  加载中、打开成功和加载失败均保留目标编号。
+  切换目标直接发布新编号，同一目标的重试和改名不会重复通知。
+  离开面板、目标失效或停用时发布 `null`。
+  列表无需接触会话引用、标题或正文。
+- `viewLabel()` 按当前界面语言返回查看操作的文案。
+
+## 侧栏与构建
+
+插件在面板注册后，将同一服务对象传给 `@miorin/dsh-session-list` 的 `mountSessionList`。
+列表负责[共享会话列表设计](../../../packages/dsh-session-list/DESIGN.md)中的优先级、定位和回退。
+「常驻会话」接管或交还侧栏时，主面板和会话引用保持不变。
+撤销面板时才一起撤销列表和服务。
+眼睛按钮仍注册在 `sidebar.workspaces.session.row.action`，由共享列表镜像到自有插槽。
+缺少列表所需的插槽查询能力或原生浏览区时，原有按钮和会话菜单仍可在各自的入口使用。
+
+[构建脚本](../scripts/build.mts)内联共享库和样式，
+运行时仅从宿主加载 React 系列模块和 `@deepseek-ai/dsh-client-ui-primitives`。
+共享库复用 DSH 的工作区组件和 `clsx`，
+随包保留 [DeepSeek 许可](../LICENSE.deepseek-harness)和 [clsx 许可](../LICENSE.clsx)。
 
 ## 会话与导航
 
-[面板状态](../src/client/viewer.ts)核对会话目录、工作区归档集合、`session/events` 与 `session/follow` 授权。
+[面板状态](../src/client/viewer.ts)核对会话目录、工作区归档集合、
+`session/events` 与 `session/follow` 授权，排除子代理、侧边会话和空白会话。
 同一客户端只持有一个归档目标。`sessions.retain` 请求 `conversation`，等待 `ready` 后再确认 `openState`。
 只有当前引用的打开结果可用于显示。失败时释放引用，重试重新获取。
 目标被删除、解除归档、目录失效或授权撤销时，清除标题和正文。
@@ -39,9 +61,9 @@
 
 ## 升级时验证
 
-1. 执行 `pnpm install --frozen-lockfile`、`npm test` 和 `npm run check`，核对运行文件、类型版本与启停测试。
-2. 在隔离 Web 配置中分别测试独立安装和会话计划。
-   核对侧栏、会话搜索、工作区树、引用两端和开关。
+1. 按[源码构建说明](../README.zh.md)准备依赖后，执行 `npm test` 和 `npm run check`，核对运行文件、类型版本与启停测试。
+2. 在隔离 Web 配置中分别测试独立安装和会话计划。核对侧栏、会话搜索、工作区树和引用两端。
+   查看中启停「常驻会话」，检查选中行、眼睛按钮、菜单和面板交接。
 3. 对照原生聊天检查深浅色、窄屏、键盘焦点、长会话、复制和工具卡片。
    检查隐藏的操作、切换后当前会话的选择和草稿，以及归档状态。
-4. 执行 `npm pack --dry-run --json`，确认运行文件、图标、八种语言和文档齐全。
+4. 执行 `npm pack --dry-run --json`，确认运行文件、许可、图标、八种语言和文档齐全。
