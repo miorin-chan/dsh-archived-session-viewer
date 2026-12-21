@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "owner": "@miorin/dsh-archived-session-viewer",
+  "items": [
+    {
+      "id": "enabled",
+      "control": "switch",
+      "title": {
+        "de": "Archivierte Chats ansehen",
+        "en": "View archived chats",
+        "es": "Ver chats archivados",
+        "fr": "Lire les discussions archivées",
+        "ja": "アーカイブした会話を表示",
+        "pt": "Ver conversas arquivadas",
+        "ru": "Просмотр архивных чатов",
+        "zh": "查看归档会话"
+      },
+      "options": [
+        {
+          "id": "on",
+          "label": {
+            "de": "Ein",
+            "en": "On",
+            "es": "Activado",
+            "fr": "Activé",
+            "ja": "オン",
+            "pt": "Ativado",
+            "ru": "Вкл.",
+            "zh": "开启"
+          },
+          "target": { "enabled": true }
+        },
+        {
+          "id": "off",
+          "label": {
+            "de": "Aus",
+            "en": "Off",
+            "es": "Desactivado",
+            "fr": "Désactivé",
+            "ja": "オフ",
+            "pt": "Desativado",
+            "ru": "Выкл.",
+            "zh": "关闭"
+          },
+          "target": { "enabled": false }
+        }
+      ]
+    }
+  ]
+}
