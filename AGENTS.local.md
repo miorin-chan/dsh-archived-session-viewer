@@ -7,9 +7,9 @@ Where the two conflict, this file wins.
 
 ## Scope
 
-This read-only viewer is also a member of `@miorin/dsh-atlas-session`.
+This read-only viewer is an independent DSH plugin managed on demand by `@miorin/dsh-atlas-atlas`
+and `@miorin/dsh-atlas-profile`.
 Keep the plugin row and optional Client service stable.
-A profile can use either installation, never both.
 Coordinate changes to the service with `dsh-session-mention` and `dsh-workspace-switcher`.
 
 ## Project documentation
