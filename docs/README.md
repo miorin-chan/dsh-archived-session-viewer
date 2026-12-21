@@ -5,8 +5,8 @@
 
 ## 主视图接入与入口
 
-插件依赖 DSH 0.3.0-rc.4 的客户端插槽与共享模块。Host 入口为空，不增加读取接口或存储。
-DSH 0.3.0-rc.4 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mainView > 0` 决定当前主会话，
+插件依赖当前 DSH 的客户端插槽与共享模块。Host 入口为空，不增加读取接口或存储。
+在当前 DSH 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mainView > 0` 决定当前主会话，
 进而驱动原生主对话区和 `@deepseek-ai/dsh-client-ui-sidebar-right`；
 而 `@deepseek-ai/dsh-client-ui-workspace` 在 `sessions.list` 或 `workspaces.list` 更新时
 会通过 `clearArchivedCurrent()` 自动清掉已归档的 `mainReference` 以及 `localStorage['dsh.sessions.current']`。
@@ -61,7 +61,7 @@ DSH 0.3.0-rc.4 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mai
   按会话 ID 严格限域的 `<style>`。
 - `RestoreButton` 挂载到 `conversation.input.overlay`。
   有 `workspace/unarchiveSession` 授权时，在原生输入卡片上铺设透明按钮并施加虚线边框样式
-  （参考 `@deepseek-ai/dsh-client-ui-conversation` 0.3.0-rc.4 `InputBar.module.css` 的 `.cardWorkspaceTrigger`）。
+  （参考 `@deepseek-ai/dsh-client-ui-conversation` 中 `InputBar.module.css` 的 `.cardWorkspaceTrigger`）。
 
 [操作规则](../src/client/controls.ts)和[限域样式](../src/client/styles.ts)共用 `archiveZones()` 生成的选择器，
 仅在有归档打开时挂接 `document` 捕获阶段事件监听，普通会话零额外 DOM 监听开销。

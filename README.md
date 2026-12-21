@@ -31,8 +31,6 @@ The composer stays in place; click it to unarchive the chat and continue writing
 The view connects to the archived chat directly, so DSH may load older messages, images,
 and attachments automatically, and may read or save that chat’s local draft and right-sidebar layout.
 
-Requires DeepSeek Harness Desktop or Web `>=0.3.0-rc.4 <0.3.1-0`.
-
 Enable **View archived chats** in **Session Modular Improvement Plan**.
 For a standalone installation, select the built plugin directory under **Plugins → Add plugin**.
 Use one installation at a time. The shared list is included in the build.
