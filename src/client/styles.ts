@@ -1,11 +1,7 @@
 import {
-  archiveZones, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, BLOCKED_TRANSCRIPT_PLUGINS, control,
-  HIDDEN_HEADER_PLUGINS, HOST_REENTRY, PLUGIN_ANCHOR, PRESET_SWITCH, readingControls, READONLY_VIEWS, VOUCHED,
+  archiveGuard, archiveZones, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, HIDDEN_HEADER_PLUGINS, PRESET_SWITCH,
 } from './controls.js'
 import type { ArchiveState } from './viewer.js'
-
-const liveInputScope = `${VOUCHED}, :is(${READONLY_VIEWS}) *`
-const button = 'button, [role="button"]'
 
 /**
  * Generate CSS scoped strictly to the open archive (its native header, main conversation,
@@ -13,7 +9,6 @@ const button = 'button, [role="button"]'
  */
 export function scopedCss(archive: ArchiveState): string {
   const { mainId, mainConv, conv, header, rightbar } = archiveZones(archive.id, archive.guardedSubagents)
-  const disallowed = `${conv} :is(${BLOCKED_TRANSCRIPT_PLUGINS}) :is(${control}), ${conv} :is(${control}):not(${readingControls}):not(${VOUCHED})`
   const restorable = archive.restorable ? `
 ${mainConv} [data-composer-card] { --dsw-elevation-stroke-color: transparent; cursor: pointer }
 ${mainConv} [data-composer-card]::after {
@@ -39,27 +34,7 @@ ${header} ${PRESET_SWITCH} [data-header-badge] { cursor: default }
 ${header} :is(${BLOCKED_HEADER_PLUGINS}) button { pointer-events: none }
 
 /* Guarded conversation surfaces (main archive and its sidebar subagents). */
-${conv} { user-select: text; -webkit-user-select: text }
-${conv} [data-text-interaction-surface],
-${conv} [data-slot="conversation.input.dock"] :is(${BLOCKED_TRANSCRIPT_PLUGINS}),
-${conv} :is(form, textarea, input:not([type="checkbox"]), [contenteditable="true"]):not([data-composer-seat] *, ${liveInputScope}) {
-  display: none !important;
-}
-/* Disarm disallowed native controls and hide rejected action-row buttons; scope third-party
-   plugin rules so host HOC/factory re-entry (data-slot-children) returns ownership to DSH. */
-:is(${disallowed}) { cursor: default; interactivity: inert }
-:is(${disallowed}):is(${button}):not([data-composer-seat] *) { opacity: .55 }
-:is(${disallowed}):is([data-clock] *):is(${button}) { display: none !important }
-@scope (${conv} ${PLUGIN_ANCHOR}) to (${HOST_REENTRY}) {
-  :is(${control}):not(${VOUCHED}) { cursor: default; interactivity: inert }
-  :is(${button}):not([data-composer-seat] *, ${VOUCHED}) { opacity: .55 }
-  [data-clock] :is(${button}):not(${VOUCHED}) { display: none !important }
-}
-
-/* DSH 0.3.0-rc.4 renders the chain fallback beside an elected takeover. Keep the resident
-   composer (whose block explains why it is inert) and hide approval or question takeovers. */
-${conv} [data-slot="conversation.composer"] > [data-chain-overlay-fallback] { display: contents !important }
-${conv} [data-slot="conversation.composer"] > :not([data-chain-overlay-fallback]) { display: none !important }
+${archiveGuard.css(conv)}
 
 /* A block leaves the model seat enabled; in the archive it is inert, so it takes the disabled label colour. */
 ${conv} [data-composer-card] :is(button:enabled:not(.asv-restore), button:enabled:not(.asv-restore) *) {

@@ -46,7 +46,8 @@ DSH 0.3.0-rc.4 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mai
 
 [构建脚本](../scripts/build.mts)内联共享库和样式，
 运行时仅从宿主加载 React 系列模块和 `@deepseek-ai/dsh-client-ui-primitives`。
-共享库复用 DSH 的工作区组件和 `clsx`，随包保留[共享库许可](../LICENSE.dsh-session-list)、
+共享库复用 DSH 的工作区组件和 `clsx`，并复用共享只读守卫包 `@miorin/dsh-readonly-conversation`，
+随包保留[共享库许可](../LICENSE.dsh-session-list)、[只读守卫许可](../LICENSE.dsh-readonly-conversation)、
 [DeepSeek 许可](../LICENSE.deepseek-harness)和 [clsx 许可](../LICENSE.clsx)。
 
 ## 归档标识、三区护栏与右侧边栏
@@ -68,9 +69,11 @@ DSH 0.3.0-rc.4 中，`@deepseek-ai/dsh-client-ui-session` 通过 `retainedBy.mai
 
 1. **对话区与右侧边栏子代理**（`[data-conversation-content][data-conversation-session="..."]`）：
    控制器同时追踪归档的 `retainedBy.sidebarChat > 0` 子代理后代并纳入同一套只读阻断与规则。
-   规则放行原生阅读清单（复制、分支、用量、链接、文件链接与提及、压缩摘要、附件图片、代码操作、交付物与方案卡片、
-   历史导航、工具折叠、会话面板只读行/打开子代理侧栏/项目目录菜单、宽度拖拽手柄），完整放行轨迹与统计两个内置只读视图，
-   并放行带 `ARCHIVE_SAFE` 的第三方插件控件；屏蔽内置计划任务与时间线插件，以及未声明安全的第三方插件控件。
+   对话区规则与互补 CSS 由共享包 `@miorin/dsh-readonly-conversation`（`createReadonlyConversationGuard`）统一提供，
+   放行原生阅读清单（复制、问答复制、分支、用量、链接、文件链接与提及、压缩摘要、附件图片、代码操作、
+   交付物与方案卡片、历史导航、工具折叠、待办面板折叠、会话面板只读行/打开子代理侧栏/项目目录菜单、
+   宽度拖拽手柄），完整放行轨迹与统计两个内置只读视图，并放行带 `ARCHIVE_SAFE` 的第三方插件控件；
+   屏蔽内置计划任务与时间线插件，以及未声明安全的第三方插件控件。
    当第三方插件通过 `conversation.hero.frame`、`conversation.chat.markdown.fence` 等 HOC 或工厂插槽包裹原生内容时，JS
    校验与 CSS `@scope (...) to (:is([data-slot-children], [data-slot-factory-children])[data-plugin^="@deepseek-ai/"])`
    均在宿主重入边界处归还原生归属，避免包裹层误伤左侧回合导航条和正文阅读控件。

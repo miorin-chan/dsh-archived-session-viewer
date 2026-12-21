@@ -6,10 +6,26 @@ import { setImmediate as settle } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { build } from 'esbuild'
 import {
-  allowed, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, BLOCKED_TRANSCRIPT_PLUGINS,
-  control, DEFAULT_TERMINAL_SHORTCUT, handleConversationEvent, handleRestrictedZoneEvent, HOST_REENTRY,
-  matchesShortcut, PLUGIN_ANCHOR, readingControls, READONLY_VIEWS, SAFE, SELF,
+  BLOCKED_TRANSCRIPT_PLUGINS as BLOCKED_PLUGINS,
+  CONTROL_SELECTOR as control,
+  HOST_REENTRY,
+} from '@miorin/dsh-readonly-conversation'
+import {
+  archiveGuard, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_TARGETS, DEFAULT_TERMINAL_SHORTCUT,
+  handleRestrictedZoneEvent, matchesShortcut, SELF,
 } from '../src/client/controls.ts'
+
+const BLOCKED_TRANSCRIPT_PLUGINS = BLOCKED_PLUGINS.join(', ')
+const {
+  allowed,
+  handleEvent: handleConversationEvent,
+  selectors: {
+    pluginAnchor: PLUGIN_ANCHOR,
+    readingControls,
+    readonlyViews: READONLY_VIEWS,
+    safe: SAFE,
+  },
+} = archiveGuard
 
 // Exercise the same controller and stylesheet generator as the Client build without a DOM or a real Session.
 const viewerCode = await build({ entryPoints: ['src/client/viewer.ts'], write: false, bundle: true, format: 'esm' })
@@ -580,6 +596,8 @@ test('scopedCss targets only the active archive and its subagents', () => {
   assert.match(cssRestorable, /data-conversation-session="sub1"/)
   assert.match(cssRestorable, /data-sidebar-right-session="a\\"1"/)
   assert.match(cssRestorable, /@scope \(.*\) to \(:is\(\[data-slot-children\], \[data-slot-factory-children\]\)\[data-plugin\^="@deepseek-ai\/"\]\)/)
+  assert.ok(cssRestorable.includes('[data-question-reply] button'), 'QuestionReply copy stays allowed in archive')
+  assert.ok(cssRestorable.includes('[data-testid="todo-panel"] :is(button, [role="button"])'), 'TodoPanel toggle stays allowed in archive')
   assert.match(cssRestorable, /border: 1px dashed currentColor/)
   assert.doesNotMatch(cssRestorable, /data-conversation-tabs/)
 

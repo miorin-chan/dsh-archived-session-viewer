@@ -10,8 +10,8 @@ import { IconEyeOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import { mountSessionList, type ArchiveViewer } from '@miorin/dsh-session-list'
 import { ARCHIVE_VIEWER_SERVICE } from '@miorin/dsh-session-list/archive'
 import {
-  archiveZones, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_KINDS, BLOCKED_SIDEBAR_TARGETS, DEFAULT_TERMINAL_SHORTCUT,
-  handleConversationEvent, handleRestrictedZoneEvent, matchesShortcut, type ShortcutBinding,
+  archiveGuard, archiveZones, BLOCKED_HEADER_PLUGINS, BLOCKED_SIDEBAR_KINDS, BLOCKED_SIDEBAR_TARGETS,
+  CONVERSATION_EVENTS, DEFAULT_TERMINAL_SHORTCUT, handleRestrictedZoneEvent, matchesShortcut, type ShortcutBinding,
 } from './controls.js'
 import { ID, LABELS } from './labels.js'
 import { ArchiveBadge, RestoreButton } from './ui.js'
@@ -21,10 +21,6 @@ declare const __SESSION_LIST_STYLES__: string
 
 /** Placed ahead of workspace (-20) and preset (-10) badges so the archive status sits beside the title. */
 const HEADER_BADGE_ORDER = -30
-const CONVERSATION_EVENTS = [
-  'pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'contextmenu',
-  'keydown', 'beforeinput', 'paste', 'cut', 'dragenter', 'dragover', 'drop', 'submit',
-] as const
 const RESTRICTED_EVENTS: ReadonlySet<string> = new Set([
   'pointerdown', 'mousedown', 'click', 'auxclick', 'contextmenu', 'keydown',
 ])
@@ -77,7 +73,7 @@ function mountDocumentGuards(ctx: Context, viewer: Viewer) {
     const target = event.target as Partial<Element> | null
     if (typeof target?.closest !== 'function') return
     const conv = target.closest(zones.convSelector)
-    if (conv) return handleConversationEvent(event, conv)
+    if (conv) return archiveGuard.handleEvent(event, conv)
     if (!RESTRICTED_EVENTS.has(event.type)) return
     const header = target.closest(zones.header)
     if (header) return handleRestrictedZoneEvent(event, BLOCKED_HEADER_PLUGINS, header)
