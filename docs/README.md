@@ -46,9 +46,8 @@
 
 [构建脚本](../scripts/build.mts)内联共享库和样式，
 运行时仅从宿主加载 React 系列模块和 `@deepseek-ai/dsh-client-ui-primitives`。
-共享库复用 DSH 的工作区组件和 `clsx`，并复用共享只读守卫包 `@miorin/dsh-readonly-conversation`，
-随包保留[共享库许可](../LICENSE.dsh-session-list)、[只读守卫许可](../LICENSE.dsh-readonly-conversation)、
-[DeepSeek 许可](../LICENSE.deepseek-harness)和 [clsx 许可](../LICENSE.clsx)。
+共享库复用 DSH 的工作区组件、`clsx` 与 `fuzzysort`，并复用共享只读守卫包 `@miorin/dsh-readonly-conversation`，
+第三方开源署名见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 
 ## 归档标识、三区护栏与右侧边栏
 
