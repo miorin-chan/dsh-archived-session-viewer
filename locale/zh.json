@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "查看归档会话",
-    "description": "从侧栏、搜索结果或会话菜单直接查看归档会话，无需取消归档。"
+    "description": "从侧栏、搜索结果或会话菜单直接查看归档会话，无需取消归档。",
+    "detail": "docs/DETAIL.zh.md"
   }
 }

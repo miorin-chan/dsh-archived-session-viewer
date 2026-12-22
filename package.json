@@ -33,7 +33,9 @@
     "docs/README.md",
     "README.zh.md",
     "CHANGELOG.md",
-    "DESIGN.md"
+    "DESIGN.md",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md"
   ],
   "engines": {
     "dsh": ">=0.3.0-rc.4 <0.3.1-0"

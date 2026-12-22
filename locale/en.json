@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "View archived chats",
-    "description": "Read archived chats from the sidebar, search or a chat menu without restoring them."
+    "description": "Read archived chats from the sidebar, search or a chat menu without restoring them.",
+    "detail": "docs/DETAIL.md"
   }
 }
