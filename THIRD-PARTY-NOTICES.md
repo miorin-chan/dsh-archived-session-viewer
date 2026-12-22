@@ -20,38 +20,13 @@ The published artifacts bundle third-party code from these packages:
 
 #### `@miorin/dsh-session-list` (`0.2.0`) in `client.js`
 
-##### Adapted Sources
-
 - `src/WorkspaceBrowser.tsx` and `src/ConversationRow.tsx` adapt workspace browser and row presentation logic
   from DeepSeek Harness (`@deepseek-ai/dsh-client-ui-workspace`, `src/client/rows/WorkspaceBrowser.tsx`,
   `Rows.tsx`, and `Rows.module.css`), licensed under the MIT License.
 
-###### DeepSeek Harness — MIT
-
-```text
-MIT License
-
-Copyright (c) 2026 DeepSeek
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software
-and associated documentation files (the "Software"), to deal in the Software without restriction,
-including without limitation the rights to use, copy, modify, merge, publish, distribute,
-sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies
-or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
-INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
-OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
 ### License Texts
 
-#### `@deepseek-ai/dsh-api-session-controller`, `@deepseek-ai/dsh-api-workspace-controller`, `@deepseek-ai/dsh-client-ui-workspace`, `@deepseek-ai/dsh-util-text-search`, `@deepseek-ai/dsh-util-values`, `@deepseek-ai/dsh-util-workspace-path` — MIT
+#### `@deepseek-ai/dsh-api-session-controller`, `@deepseek-ai/dsh-api-workspace-controller`, `@deepseek-ai/dsh-client-ui-workspace`, `@deepseek-ai/dsh-util-text-search`, `@deepseek-ai/dsh-util-values`, `@deepseek-ai/dsh-util-workspace-path`, `@miorin/dsh-session-list (DeepSeek Harness — MIT)` — MIT
 
 ```text
 MIT License
