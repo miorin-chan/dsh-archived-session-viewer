@@ -41,7 +41,7 @@ export const LABELS = {
     view: 'Ver chat archivado', readonly: 'Archivado · Solo lectura',
     viewHint: 'Archivado · Abrir en modo de solo lectura',
     searchTimedOut: 'Una parte de la búsqueda superó el tiempo de espera. Los resultados pueden estar incompletos.',
-    restoreHint: 'Archivado. Haz clic para desarchivar y continuar', readonlyHint: 'Archivado. Solo lectura',
+    restoreHint: 'Archivado. Haga clic para desarchivar y continuar', readonlyHint: 'Archivado. Solo lectura',
     restore: 'Desarchivar y continuar', restoreFailed: 'No se pudo desarchivar este chat.', retry: 'Reintentar',
   },
   fr: {
