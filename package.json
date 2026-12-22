@@ -1,7 +1,6 @@
 {
   "name": "@miorin/dsh-archived-session-viewer",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
   "description": "Read archived chats from the sidebar, search or a chat menu without restoring them.",
   "type": "module",
@@ -93,5 +92,17 @@
     "esbuild": "0.28.2",
     "react": "19.3.1",
     "typescript": "5.7.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miorin-chan/dsh-archived-session-viewer.git"
+  },
+  "homepage": "https://github.com/miorin-chan/dsh-archived-session-viewer#readme",
+  "bugs": {
+    "url": "https://github.com/miorin-chan/dsh-archived-session-viewer/issues"
   }
 }
