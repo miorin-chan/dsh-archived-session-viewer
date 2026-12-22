@@ -1,1 +1,1 @@
-<!-- Preview image pending. Add the guide link once this repository is public. -->
+![Archived chat opened read-only](assets/screenshots/main-en-light.png)
