@@ -31,9 +31,9 @@ The composer stays in place; click it to unarchive the chat and continue writing
 The view connects to the archived chat directly, so DSH may load older messages, images,
 and attachments automatically, and may read or save that chat’s local draft and right-sidebar layout.
 
-Enable **View archived chats** in **Session Modular Improvement Plan**.
-For a standalone installation, select the built plugin directory under **Plugins → Add plugin**.
-Use one installation at a time. The shared list is included in the build.
+Select the built plugin directory under **Plugins → Add plugin** and enable **View archived chats**.
+Use one installation per profile.
+The shared list is included in the build.
 
 To build this source checkout, run `pnpm --dir ../../packages/dsh-session-list install --frozen-lockfile`
 and then `pnpm install --frozen-lockfile` from the plugin directory.
