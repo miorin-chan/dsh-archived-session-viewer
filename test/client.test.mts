@@ -735,7 +735,7 @@ test('the shipped Client keeps one archive open while the sidebar provider arriv
   }
   const actions = Object.fromEntries([
     'settleWorkspaceAction', 'startSession', 'open', 'searchSessions', 'requestSessionRename', 'notifyArchivedNotOpenable',
-    'renameWorkspace', 'deleteWorkspace', 'insertWorkspaceBefore', 'unarchiveSession', 'createWorkspace',
+    'deleteWorkspace', 'insertWorkspaceBefore', 'unarchiveSession', 'createWorkspace',
     'requestSearch', 'requestAddWorkspace', 'closeAddWorkspace', 'setDirectoryBusy',
   ].map(name => [name, () => {}]))
   const hooks = Object.fromEntries([
