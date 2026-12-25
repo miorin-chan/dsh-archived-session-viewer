@@ -1,7 +1,7 @@
 # 查看归档会话的实现与验证
 
 - [中文使用说明](../README.zh.md) · [English guide](../README.md)
-- [产品设计](../DESIGN.md) · [项目约定](../AGENTS.local.md) · [变更记录](../CHANGELOG.md)
+- [产品设计](../DESIGN.md) · [项目约定](../AGENTS.md) · [变更记录](../CHANGELOG.md)
 
 ## 主视图接入与入口
 
