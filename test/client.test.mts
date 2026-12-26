@@ -4,6 +4,13 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
+import {
+  assertEightLocaleParity,
+  createObservableSource,
+  createTestLocaleRuntime,
+  createTestSlotRegistry,
+  loadClientBundle,
+} from '@miorin/dsh-plugin-test-kit'
 import { build } from 'esbuild'
 import {
   BLOCKED_TRANSCRIPT_PLUGINS as BLOCKED_PLUGINS,
@@ -33,30 +40,21 @@ const { archivedSubagents, createViewer } = await import(`data:text/javascript;b
 const stylesCode = await build({ entryPoints: ['src/client/styles.ts'], write: false, bundle: true, format: 'esm' })
 const { scopedCss } = await import(`data:text/javascript;base64,${Buffer.from(stylesCode.outputFiles[0].contents).toString('base64')}`)
 const require = createRequire(import.meta.url)
-const modules = new Map()
-globalThis.window = { __ModuleLoader__: { load({ id, factory }) { modules.set(id, factory) } } }
-await import('@deepseek-ai/dsh-client-ui-slots/client')
-await import('../client.js')
-const { SlotCore } = modules.get('@deepseek-ai/dsh-client-ui-slots')(require)
-const plugin = modules.get('@miorin/dsh-archived-session-viewer')(name => {
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return {
+const { plugin: { SlotCore } } = loadClientBundle<{ SlotCore: new () => any }>(
+  require.resolve('@deepseek-ai/dsh-client-ui-slots/client'),
+  { expectedId: '@deepseek-ai/dsh-client-ui-slots' },
+)
+const { plugin } = loadClientBundle(new URL('../client.js', import.meta.url), {
+  expectedId: '@miorin/dsh-archived-session-viewer',
+  react: { ...require('react'), useSyncExternalStore: (_, getSnapshot) => getSnapshot() },
+  jsxRuntime: require('react/jsx-runtime'),
+  primitives: {
     Tooltip: 'tooltip', Button: 'button', Tag: 'tag', Toast: 'toast',
     IconEyeOutlineRegular: 'svg', IconWarningOutlineRegular: 'svg',
-  }
-  if (name === 'react') return { ...require(name), useSyncExternalStore: (_, getSnapshot) => getSnapshot() }
-  assert.equal(name, 'react/jsx-runtime')
-  return require(name)
+  },
 })
 
-function source(value) {
-  const listeners = new Set<() => void>()
-  return {
-    getSnapshot: () => value,
-    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
-    set(next) { value = next; for (const fn of listeners) fn() },
-    count: () => listeners.size,
-  }
-}
+const source = createObservableSource
 
 function blocks() {
   const stores = new Map()
@@ -175,7 +173,7 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
   }
   const viewer = createViewer(ctx, { blockReason })
   // Subtract the 2 fixture-internal workspace reconcile listeners.
-  const active = () => [sessions, workspaces, read, follow, unarchive, panel].reduce((n, s) => n + s.count(), 0) - 2
+  const active = () => [sessions, workspaces, read, follow, unarchive, panel].reduce((n, s) => n + s.listenerCount, 0) - 2
   const currentPanel = () => panel.getSnapshot().activePanelId
   const block = id => ctx.conversation.blocks.storeFor(id).getSnapshot()
   const mainIds = () => Object.values(sessions.getSnapshot().byId)
@@ -397,7 +395,7 @@ test('composer blocks follow the open archive, its sidebar subagents, and leave 
   assert.equal(block('live'), undefined)
 
   language = 'zh'
-  sessions.set(sessions.getSnapshot())
+  sessions.set({ ...sessions.getSnapshot() })
   assert.deepEqual(block('a'), { reason: 'zh:true' })
   assert.deepEqual(block('child'), { reason: 'zh:false' })
 
@@ -608,9 +606,9 @@ test('scopedCss targets only the active archive and its subagents', () => {
 test('the shipped Client registers header badge, restore overlay, sidebar sanitizer, and cleans up', async () => {
   const root = new Context()
   const { ctx, calls, active, follow, mainIds } = fixture()
-  const slots = new Map()
-  let language = 'zh'
-  let menu, labels
+  const slots = createTestSlotRegistry()
+  const locale = createTestLocaleRuntime({ active: 'zh' })
+  let menu
   const mounted = source(undefined)
   const openTabs = source([])
   const closed = []
@@ -624,16 +622,9 @@ test('the shipped Client registers header badge, restore overlay, sidebar saniti
   const services = {
     ...ctx,
     sidebarRight,
-    locale: {
-      register(_id, dict) { labels = dict; return () => { labels = undefined } },
-      bind: () => key => labels[language][key],
-      subscribe: () => () => {},
-    },
+    locale,
     contextMenus: { register(item) { menu = item; return () => { menu = undefined } } },
-    slots: {
-      inject(_slot, run) { return run() },
-      register(spec, render) { slots.set(spec.name, { spec, render }); return () => slots.delete(spec.name) },
-    },
+    slots,
   }
   try {
     for (const [key, service] of Object.entries(services)) root.provide(key, service)
@@ -644,19 +635,20 @@ test('the shipped Client registers header badge, restore overlay, sidebar saniti
       const fiber = await root.plugin(plugin)
       const api = capability()
       assert.deepEqual(Object.keys(api).sort(), ['open', 'viewLabel', 'viewing'])
-      assert.deepEqual(Object.keys(labels).sort(), ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh'])
-      for (const [locale, dict] of Object.entries(labels)) {
-        language = locale
-        assert.deepEqual(Object.keys(dict), Object.keys(labels.en))
+      const labels = locale.getNamespace('dsh-archived-session-viewer')
+      assertEightLocaleParity(labels)
+      for (const [lang, dict] of Object.entries(labels)) {
+        locale.setLocale(lang)
         assert.equal(api.viewLabel(), dict.viewHint)
         assert.equal(menu.resolve({ sessionId: 'a' })[0].label, dict.view)
       }
-      language = 'zh'
+      locale.setLocale('zh')
       assert.equal(api.viewLabel(), '已归档 · 可只读查看')
-      assert.deepEqual([...slots.keys()].sort(), [
-        'contextMenu.icon', 'conversation.input.overlay', 'conversation.session.header.actions',
-      ])
-      assert.equal(slots.get('conversation.session.header.actions').spec.order, -30)
+      assert.equal(slots.size, 3)
+      for (const name of ['contextMenu.icon', 'conversation.input.overlay', 'conversation.session.header.actions']) {
+        assert.equal(slots.has(name), true)
+      }
+      assert.equal(slots.get('conversation.session.header.actions').options.order, -30)
 
       follow.set(false)
       assert.deepEqual(menu.resolve({ sessionId: 'a' }), [])
@@ -667,8 +659,8 @@ test('the shipped Client registers header badge, restore overlay, sidebar saniti
       assert.equal(api.viewing.getSnapshot(), 'a')
 
       // Header badge renders only for the open archive, returning null for ordinary sessions.
-      const t = key => labels.zh[key]
-      const badgeEntry = slots.get('conversation.session.header.actions').render
+      const t = locale.bind('dsh-archived-session-viewer')
+      const badgeEntry = slots.get('conversation.session.header.actions').component
       const liveBadge = badgeEntry({ sessionId: 'live', t })
       assert.equal(liveBadge.type(liveBadge.props), null)
       const archiveBadge = badgeEntry({ sessionId: 'a', t })
@@ -695,10 +687,11 @@ test('the shipped Client registers header badge, restore overlay, sidebar saniti
       assert.equal(calls.at(-1).reference.releases, 1)
       assert.equal(active(), 0)
       assert.equal(menu, undefined)
-      assert.equal(labels, undefined)
+      assert.equal(locale.namespaceCount, 0)
+      assert.equal(locale.listenerCount, 0)
       assert.equal(slots.size, 0)
-      assert.equal(mounted.count(), 0)
-      assert.equal(openTabs.count(), 0)
+      assert.equal(mounted.listenerCount, 0)
+      assert.equal(openTabs.listenerCount, 0)
       mounted.set(undefined)
     }
   } finally { await root.fiber.dispose() }
@@ -754,7 +747,7 @@ test('the shipped Client keeps one archive open while the sidebar provider arriv
   try {
     for (const [key, service] of Object.entries(ctx)) root.provide(key, service)
     root.provide('slots', slots)
-    root.provide('locale', { register: () => () => {}, bind: () => key => key, subscribe: () => () => {} })
+    root.provide('locale', createTestLocaleRuntime({ active: 'zh' }))
     root.provide('contextMenus', { register(item) { menus.add(item); return () => menus.delete(item) } })
     const fiber = await root.plugin(plugin)
     const api = root.get('miorinArchivedSessionViewer')
