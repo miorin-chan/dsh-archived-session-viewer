@@ -733,6 +733,7 @@ test('the shipped Client keeps one archive open while the sidebar provider arriv
   ].map(name => [name, () => {}]))
   const hooks = Object.fromEntries([
     'workspaceActionRequest', 'contextMenuOpener', 'directoryFlow', 'hostInfo', 'workspaceShortcuts', 'shortcuts',
+    'headerActionCount', 'searchRetryMs', 'searchRetryMaxMs',
   ].map(name => [name, source(null)]))
   const store = { spec: { persist: 'dsh.workspace.view.v5' }, create() {} }
   const mountNative = () => slots.register({
