@@ -44,6 +44,12 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
+    "build": {
+      "clientStylesGlobal": "__SESSION_LIST_STYLES__",
+      "clientAlias": {
+        "@deepseek-ai/dsh-client-ui-primitives/client": "@deepseek-ai/dsh-client-ui-primitives"
+      }
+    },
     "client": {
       "platform": "web",
       "immediately": true,
