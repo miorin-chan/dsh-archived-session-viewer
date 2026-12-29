@@ -1,5 +1,10 @@
 # 变更记录
 
+## 0.1.4 — 2026-12-29
+
+- Add full-window showcase scene for organization profile.
+- Adopt declarative plugin build template.
+
 ## 0.1.3 — 2026-12-28
 
 - 查看归档会话时可点击「回到底部」按钮。
