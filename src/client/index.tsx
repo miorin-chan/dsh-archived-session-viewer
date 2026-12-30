@@ -43,10 +43,12 @@ interface OptionalShortcuts {
 
 export const inject = [
   'slots', 'locale', 'layout', 'workspaces', 'sessions', 'remoteAccess', 'contextMenus', 'conversation', 'uiWorkspace',
-]
+] satisfies (keyof Context)[]
 
-function terminalBindingsOf(ctx: Context): readonly ShortcutBinding[] {
-  const shortcuts = ctx.get('shortcuts' as never) as OptionalShortcuts | undefined
+type PluginContext = Pick<Context, (typeof inject)[number] | 'effect' | 'get' | 'inject' | 'provide'>
+
+function terminalBindingsOf(ctx: PluginContext): readonly ShortcutBinding[] {
+  const shortcuts: OptionalShortcuts | undefined = ctx.get('shortcuts')
   const entry = shortcuts?.catalog?.getSnapshot().find(item => item.id === 'terminal.new')
   return entry?.bindings && entry.bindings.length > 0 ? entry.bindings : [DEFAULT_TERMINAL_SHORTCUT]
 }
@@ -55,7 +57,7 @@ function terminalBindingsOf(ctx: Context): readonly ShortcutBinding[] {
  * Install capture-phase event guards on `document` only while an archive is open.
  * Ordinary Sessions incur zero DOM listeners.
  */
-function mountDocumentGuards(ctx: Context, viewer: Viewer) {
+function mountDocumentGuards(ctx: PluginContext, viewer: Viewer) {
   if (typeof document === 'undefined') return () => {}
   let zones: ReturnType<typeof archiveZones> | null = null
   let listening = false
@@ -103,9 +105,9 @@ function mountDocumentGuards(ctx: Context, viewer: Viewer) {
 }
 
 /** Close blocked right-sidebar tab kinds (`terminal`, `schedule`, `timeline`) when restored or opened in an archive. */
-function mountSidebarSanitizer(ctx: Context, viewer: Viewer) {
-  ctx.inject(['sidebarRight' as never], (scope) => {
-    const sidebar = scope.get('sidebarRight' as never) as OptionalSidebarRight | undefined
+function mountSidebarSanitizer(ctx: PluginContext, viewer: Viewer) {
+  ctx.inject(['sidebarRight'], (scope: Pick<Context, 'get' | 'effect'>) => {
+    const sidebar: OptionalSidebarRight | undefined = scope.get('sidebarRight')
     if (!sidebar?.mounted || !sidebar?.openTabs || typeof sidebar.close !== 'function') return
     let closing = false
     const sanitize = () => {
@@ -132,7 +134,8 @@ function mountSidebarSanitizer(ctx: Context, viewer: Viewer) {
   })
 }
 
-export function apply(ctx: Context) {
+export function apply(owner: Context) {
+  const ctx: PluginContext = owner
   ctx.effect(() => ctx.locale.register(ID, LABELS))
   const t = ctx.locale.bind(ID)
   const viewer = createViewer(ctx, { blockReason: restorable => t(restorable ? 'restoreHint' : 'readonlyHint') })
@@ -160,7 +163,7 @@ export function apply(ctx: Context) {
         id: 'view', label: t('view'), icon: { key: ID }, run: () => { viewer.open(sessionId) },
       }] : [],
     })
-    const removeList = mountSessionList(ctx, {
+    const removeList = mountSessionList(owner, {
       role: 'archive', viewer: service, styles: __SESSION_LIST_STYLES__, searchTimedOut: () => t('searchTimedOut'),
     })
     return () => {

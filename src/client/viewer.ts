@@ -68,7 +68,10 @@ function hasOtherMain(byId: SessionListState['byId'], exclude: SessionId, alsoEx
  * Own one archived Session directly in DSH's `mainView` so the native header, conversation views
  * and right sidebar bind to it without modifying the Host or leaving it persisted on reload.
  */
-export function createViewer(ctx: Context, { blockReason }: ViewerOptions = {}) {
+export function createViewer(
+  ctx: Pick<Context, 'layout' | 'sessions' | 'workspaces' | 'remoteAccess' | 'conversation' | 'uiWorkspace' | 'locale'>,
+  { blockReason }: ViewerOptions = {},
+) {
   const { layout, sessions, workspaces, remoteAccess } = ctx
   const listeners = new Set<() => void>()
   const viewingListeners = new Set<() => void>()
