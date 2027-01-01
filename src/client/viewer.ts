@@ -77,6 +77,7 @@ export function createViewer(
   const viewingListeners = new Set<() => void>()
   let viewingId: SessionId | null = null
   let state: ArchiveState | null = null
+  let inWorkspace = false
   let reference: SessionReference | undefined
   let disposed = false
   let switching = false
@@ -97,9 +98,14 @@ export function createViewer(
       && remoteAccess.source('session', id, FOLLOW).getSnapshot()) return item
   }
 
+  const inAnyWorkspace = (id: SessionId) => {
+    const items = workspaces.list.getSnapshot().items
+    return Array.isArray(items) && items.some(item => item.sessionIds.includes(id))
+  }
+
   function selection(id: SessionId) {
-    const { phase, archivedSessionIds } = workspaces.list.getSnapshot()
-    if (phase !== 'ready' || !archivedSessionIds.includes(id)) return
+    const { phase, archivedSessionIds, deletingSessionIds = [] } = workspaces.list.getSnapshot()
+    if (phase !== 'ready' || !archivedSessionIds.includes(id) || deletingSessionIds.includes(id)) return
     return readable(id)
   }
 
@@ -155,6 +161,7 @@ export function createViewer(
     const owned = reference
     reference = undefined
     state = null
+    inWorkspace = false
     hold()
     owned?.release()
     notify()
@@ -186,9 +193,15 @@ export function createViewer(
     const { byId } = sessions.list.getSnapshot()
     // Yield immediately when another Session claims mainView so uiSession switches without a blank frame.
     if (hasOtherMain(byId, id)) return clear()
-    const { phase, archivedSessionIds } = workspaces.list.getSnapshot()
-    if (phase !== 'ready' || !readable(id)) return clear()
-    if (!archivedSessionIds.includes(id)) return handoff(id)
+    const { phase, archivedSessionIds, deletingSessionIds = [] } = workspaces.list.getSnapshot()
+    if (phase !== 'ready' || deletingSessionIds.includes(id) || !readable(id)) return clear()
+    const listedInWorkspace = inAnyWorkspace(id)
+    if (!archivedSessionIds.includes(id)) {
+      // Cross-tab permanent deletion removes the session from both archivedSessionIds and its workspace.
+      if (inWorkspace && !listedInWorkspace) return clear()
+      return handoff(id)
+    }
+    if (listedInWorkspace) inWorkspace = true
     const canRestore = state.restoring ? state.restorable : restorable(id)
     const subagents = archivedSubagents(byId, id)
     if (state.restorable === canRestore && sameIds(state.guardedSubagents, subagents)) {
@@ -222,22 +235,22 @@ export function createViewer(
       prevRef?.release()
       if (externalMain) {
         try {
-          // Moves the previous ordinary Session to recentViews; uiWorkspace then self-clears its archived
-          // mainReference and persisted selection, leaving our mainView retain owning the screen.
+          // Moves the previous ordinary Session to recentViews; uiWorkspace then leaves the archived
+          // mainReference, so abort the follow-up openWorkspace navigation immediately below.
           ctx.uiWorkspace.openSession(id)
         } catch {
           clear()
           return false
         }
-      } else {
-        layout.beginNavigation()
-        layout.selectPanel(null)
       }
+      layout.beginNavigation()
+      layout.selectPanel(null)
       const latest = sessions.list.getSnapshot().byId
       if (!selection(id) || hasOtherMain(latest, id)) {
         clear()
         return false
       }
+      inWorkspace = inAnyWorkspace(id)
       watch(id)
       update({ id, restorable: restorable(id), restoring: false, guardedSubagents: archivedSubagents(latest, id) })
       return true

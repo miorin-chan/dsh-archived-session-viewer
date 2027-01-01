@@ -85,7 +85,12 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
     }]),
   )
   const sessions = source({ byId: makeById() })
-  const workspaces = source({ phase: 'ready', archivedSessionIds: ['a', 'b', 'child', 'side', 'empty', 'missing'] })
+  const workspaces = source({
+    phase: 'ready',
+    items: [{ workspaceId: 'ws-1', sessionIds: ['a', 'b', 'live', 'other'] }],
+    archivedSessionIds: ['a', 'b', 'child', 'side', 'empty', 'missing'],
+    deletingSessionIds: [],
+  })
   const read = source(true)
   const follow = source(true)
   const unarchive = source(true)
@@ -94,6 +99,12 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
   const restores = []
   const opened = []
   let uiWorkspaceMain = null
+  let activeNavigation = new AbortController()
+  const beginNavigation = () => {
+    activeNavigation.abort()
+    activeNavigation = new AbortController()
+    return activeNavigation.signal
+  }
 
   function publishRetention(id) {
     const cur = sessions.getSnapshot()
@@ -120,14 +131,22 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
     return reference
   }
 
-  // Mirror dsh-client-ui-workspace's clearArchivedCurrent(): any sessions/workspaces update clears an archived mainReference.
+  // Mirror dsh-client-ui-workspace clearHiddenCurrent() -> leaveMain():
+  // clear the archived mainReference and asynchronously open the workspace's blank Session unless aborted.
   function reconcileWorkspace() {
     if (!uiWorkspaceMain) return
-    if (!workspaces.getSnapshot().archivedSessionIds.includes(uiWorkspaceMain.sessionId)) return
+    const { archivedSessionIds, deletingSessionIds = [] } = workspaces.getSnapshot()
+    const current = uiWorkspaceMain.sessionId
+    if (!archivedSessionIds.includes(current) && !deletingSessionIds.includes(current)) return
     const cleared = uiWorkspaceMain
     uiWorkspaceMain = null
     cleared.release()
     panel.set({ activePanelId: null })
+    const nav = beginNavigation()
+    queueMicrotask(() => {
+      if (nav.aborted) return
+      uiWorkspaceMain = retain('empty', { source: 'mainView', facets: { conversation: true } })
+    })
   }
   sessions.subscribe(reconcileWorkspace)
   workspaces.subscribe(reconcileWorkspace)
@@ -149,7 +168,7 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
     layout: {
       panelInfo: panel,
       selectPanel(activePanelId) { panel.set({ activePanelId }) },
-      beginNavigation() { return new AbortController().signal },
+      beginNavigation,
     },
     sessions: { list: sessions, retain },
     workspaces: { list: workspaces },
@@ -185,7 +204,7 @@ function fixture({ blockReason = restorable => restorable ? 'restore' : 'read', 
   }
 }
 
-test('only eligible archives can enter mainView, evicting the prior ordinary session cleanly', () => {
+test('only eligible archives can enter mainView, evicting the prior ordinary session cleanly', async () => {
   const { viewer, calls, read, follow, workspaces, active, mainIds, opened } = fixture()
   for (const id of ['live', 'missing', 'child', 'side', 'empty', '', null, 10]) assert.equal(viewer.open(id), false)
   for (const permission of [read, follow]) {
@@ -203,6 +222,8 @@ test('only eligible archives can enter mainView, evicting the prior ordinary ses
   assert.deepEqual(mainIds(), ['live'])
 
   assert.equal(viewer.open('a'), true)
+  // Wait past the microtask where leaveMain's openWorkspace would have hijacked mainView if unaborted.
+  await settle()
   assert.deepEqual(mainIds(), ['a'], 'only the viewer’s mainView retain remains on the archive')
   assert.deepEqual(opened, ['a'], 'uiWorkspace.openSession evicted the prior ordinary session')
   assert.equal(calls[0].options.source, 'mainView')
@@ -213,6 +234,35 @@ test('only eligible archives can enter mainView, evicting the prior ordinary ses
   viewer.dispose()
   assert.deepEqual(mainIds(), [])
   assert.equal(active(), 0)
+})
+
+test('permanently deleting an archive clears the viewer without triggering handoff', () => {
+  // Same-tab deletion adds the id to deletingSessionIds as it leaves archivedSessionIds.
+  const first = fixture({ initialMain: null })
+  assert.equal(first.viewer.open('a'), true)
+  first.opened.length = 0
+  const ws = first.workspaces.getSnapshot()
+  first.workspaces.set({ ...ws, archivedSessionIds: ['b'], deletingSessionIds: ['a'] })
+  assert.deepEqual(first.opened, [])
+  assert.equal(first.viewer.getSnapshot(), null)
+  assert.equal(first.viewer.open('a'), false)
+  assert.deepEqual(first.mainIds(), [])
+  first.viewer.dispose()
+
+  // Cross-tab deletion drops the id from both archivedSessionIds and its workspace membership.
+  const second = fixture({ initialMain: null })
+  assert.equal(second.viewer.open('a'), true)
+  second.opened.length = 0
+  const ws2 = second.workspaces.getSnapshot()
+  second.workspaces.set({
+    ...ws2,
+    items: [{ workspaceId: 'ws-1', sessionIds: ['b', 'live', 'other'] }],
+    archivedSessionIds: ['b'],
+  })
+  assert.deepEqual(second.opened, [])
+  assert.equal(second.viewer.getSnapshot(), null)
+  assert.deepEqual(second.mainIds(), [])
+  second.viewer.dispose()
 })
 
 test('switching archives retains the target before releasing the old one and never calls uiWorkspace', () => {
@@ -277,7 +327,7 @@ test('unarchiving via RestoreButton or externally hands the session to uiWorkspa
   assert.deepEqual(restores.map(r => r.id), ['a'])
 
   // Host publishes the updated archive set before unarchiveSession resolves.
-  workspaces.set({ phase: 'ready', archivedSessionIds: ['b'] })
+  workspaces.set({ ...workspaces.getSnapshot(), archivedSessionIds: ['b'] })
   restores[0].resolve()
   assert.equal(await result, 'restored')
   assert.deepEqual(opened, ['a'])
@@ -291,7 +341,7 @@ test('unarchiving via RestoreButton or externally hands the session to uiWorkspa
   viewer.open('b')
   opened.length = 0
   viewer.viewing.getSnapshot()
-  workspaces.set({ phase: 'ready', archivedSessionIds: [] })
+  workspaces.set({ ...workspaces.getSnapshot(), archivedSessionIds: [] })
   assert.deepEqual(opened, ['b'])
   assert.deepEqual(mainIds(), ['b'])
 })
@@ -301,7 +351,7 @@ test('external unarchive behind a global panel clears without stealing focus fro
   viewer.open('a')
   ctx.layout.selectPanel('settings')
   opened.length = 0
-  workspaces.set({ phase: 'ready', archivedSessionIds: [] })
+  workspaces.set({ ...workspaces.getSnapshot(), archivedSessionIds: [] })
   assert.deepEqual(opened, [])
   assert.equal(currentPanel(), 'settings')
   assert.equal(viewer.getSnapshot(), null)
@@ -632,7 +682,8 @@ test('the shipped Client registers header badge, restore overlay, sidebar saniti
     assert.equal(capability(), undefined)
     for (let round = 0; round < 2; round++) {
       closed.length = 0
-      const fiber = await root.plugin(plugin)
+      const fiber = root.plugin(plugin)
+      await fiber
       const api = capability()
       assert.deepEqual(Object.keys(api).sort(), ['open', 'viewLabel', 'viewing'])
       const labels = locale.getNamespace('dsh-archived-session-viewer')
@@ -750,7 +801,8 @@ test('the shipped Client keeps one archive open while the sidebar provider arriv
     root.provide('slots', slots)
     root.provide('locale', createTestLocaleRuntime({ active: 'zh' }))
     root.provide('contextMenus', { register(item) { menus.add(item); return () => menus.delete(item) } })
-    const fiber = await root.plugin(plugin)
+    const fiber = root.plugin(plugin)
+    await fiber
     const api = root.get('miorinArchivedSessionViewer')
     assert.equal(api.open('live'), false)
     assert.equal(api.open('a'), true)
